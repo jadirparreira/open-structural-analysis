@@ -266,6 +266,9 @@ class MainWindow(QMainWindow):
         self.view_stack.addWidget(self.scene)
         self.project_sheet_workspace = ProjectSheetWorkspace(shell)
         self.project_sheet_workspace.export_button.clicked.connect(self.export_project_pdf)
+        self.project_sheet_workspace.preliminary_button.clicked.connect(
+            lambda: self.export_project_pdf(preliminary=True)
+        )
         self.project_sheet_workspace.steel_profile_rows_provider = self._steel_profile_table_rows
         self.project_sheet_workspace.steel_plate_rows_provider = self._steel_plate_table_rows
         self.project_sheet_workspace.accessory_rows_provider = self._accessory_table_rows
@@ -8038,16 +8041,18 @@ class MainWindow(QMainWindow):
             selected_path = selected_path.with_suffix(".osa")
         self._save_model_to(selected_path)
 
-    def export_project_pdf(self) -> None:
+    def export_project_pdf(self, *, preliminary: bool = False) -> None:
         workspace = self.project_sheet_workspace
         if not workspace._linework_update_label.isHidden():
             self.show_error("Aguarde a atualização das vistas antes de exportar a folha.")
             return
         directory = (self.current_path.parent if self.current_path else Path.home())
         directory = Path(self._program_settings.value("detailing/pdfDirectory", str(directory)))
-        suggested = directory / f"{workspace._sheet_name}.pdf"
+        suffix = " - Preliminar" if preliminary else ""
+        suggested = directory / f"{workspace._sheet_name}{suffix}.pdf"
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Exportar projeto para PDF", str(suggested), "Arquivo PDF (*.pdf)",
+            self, "Exportar projeto preliminar para PDF" if preliminary else "Exportar projeto para PDF",
+            str(suggested), "Arquivo PDF (*.pdf)",
         )
         if not filename:
             return
@@ -8060,7 +8065,7 @@ class MainWindow(QMainWindow):
                 return
         try:
             from .project_sheet_pdf import export_sheet_pdf
-            export_sheet_pdf(workspace, path)
+            export_sheet_pdf(workspace, path, preliminary=preliminary)
         except (OSError, ValueError, RuntimeError) as error:
             self.show_error(f"Não foi possível exportar o PDF: {error}")
             return

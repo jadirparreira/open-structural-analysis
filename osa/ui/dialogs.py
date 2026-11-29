@@ -4152,7 +4152,7 @@ class ProjectSheetSettingsDialog(QDialog):
         navigation.setFixedWidth(170)
         navigation.setSpacing(8)
         navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        navigation.addItems(("Projeto", "Folha", "Carimbo", "Tipografia", "Cota", "Detalhe", "Corte", "Elevação", "Solda"))
+        navigation.addItems(("Projeto", "Folha", "Carimbo", "Tipografia", "Cota", "Detalhe", "Corte", "Elevação", "Solda", "Preliminar"))
         pages = QStackedWidget(self)
         pages.addWidget(self._build_project_data_settings())
         pages.addWidget(self._build_sheet_settings())
@@ -4163,6 +4163,7 @@ class ProjectSheetSettingsDialog(QDialog):
         pages.addWidget(self._build_section_settings())
         pages.addWidget(self._build_elevation_identifier_settings())
         pages.addWidget(self._build_weld_settings())
+        pages.addWidget(self._build_preliminary_settings())
         navigation.currentRowChanged.connect(pages.setCurrentIndex)
         navigation.setCurrentRow(0)
         content.addWidget(navigation)
@@ -4219,6 +4220,43 @@ class ProjectSheetSettingsDialog(QDialog):
         identity_row.addWidget(attach_button)
         layout.addWidget(QLabel("Identidade visual", page))
         layout.addLayout(identity_row)
+        layout.addStretch(1)
+        return page
+
+    def _build_preliminary_settings(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel("Preliminar", page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        hint = QLabel("Selecione as informações ocultadas na exportação preliminar das folhas", page)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.preliminary_dimensions_check = QCheckBox("Cotas", page)
+        self.preliminary_dimensions_check.setChecked(
+            bool(self._project_settings.get("preliminary_dimensions", True))
+        )
+        layout.addWidget(self.preliminary_dimensions_check)
+        self.preliminary_element_identifiers_check = QCheckBox("Identificador do elemento", page)
+        self.preliminary_element_identifiers_check.setChecked(
+            bool(self._project_settings.get("preliminary_element_identifiers", True))
+        )
+        layout.addWidget(self.preliminary_element_identifiers_check)
+        self.preliminary_weld_marks_check = QCheckBox("Marcas de solda", page)
+        self.preliminary_weld_marks_check.setChecked(
+            bool(self._project_settings.get("preliminary_weld_marks", True))
+        )
+        layout.addWidget(self.preliminary_weld_marks_check)
+        self.preliminary_table_checks = {}
+        for kind, label in (("steel_profiles", "Lista de perfis de aço"),
+                            ("steel_plates", "Lista de chapas de aço"),
+                            ("accessories", "Lista de acessórios")):
+            checkbox = QCheckBox(label, page)
+            checkbox.setChecked(bool(self._project_settings.get(f"preliminary_{kind}", True)))
+            self.preliminary_table_checks[kind] = checkbox
+            layout.addWidget(checkbox)
         layout.addStretch(1)
         return page
 
@@ -5168,6 +5206,11 @@ class ProjectSheetSettingsDialog(QDialog):
             self._sheet_settings_by_name[self._active_sheet_label] = self._collect_sheet_settings()
         self.result_sheet_settings = self._sheet_settings_by_name
         self._project_settings.update({
+            "preliminary_dimensions": self.preliminary_dimensions_check.isChecked(),
+            "preliminary_element_identifiers": self.preliminary_element_identifiers_check.isChecked(),
+            "preliminary_weld_marks": self.preliminary_weld_marks_check.isChecked(),
+            **{f"preliminary_{kind}": checkbox.isChecked()
+               for kind, checkbox in self.preliminary_table_checks.items()},
             "client": self.client_edit.text().strip(),
             "work": self.work_edit.text().strip(),
             "address": self.address_edit.text().strip(),

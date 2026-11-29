@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from .preliminary import mask_numeric_values
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPainterPathStroker, QPen, QPicture, QPixmap, QPolygonF, QRegion
@@ -29,14 +30,16 @@ def symbol_sides(mark):
     return (1, -1) if mark.get("side") == "both" else ((-1,) if mark.get("side") == "other" else (1,))
 
 
-def weld_layout(mark, font, text_height_mm=3.0):
+def weld_layout(mark, font, text_height_mm=3.0, *, mask_values=False):
     """Measure the notation at a fixed paper resolution, independent of zoom."""
     paper_font = QFont(font)
     paper_font.setPixelSize(max(1, round(text_height_mm * 20)))
     metrics = QFontMetricsF(paper_font)
     def number(key):
         value = float(mark.get(key, 0))
-        return f"{value:g}".replace(".", ",") if value > 0 else ""
+        if value <= 0:
+            return ""
+        return "?" if mask_values else f"{value:g}".replace(".", ",")
     size, length, root = number("size"), number("length"), number("root")
     kind = mark.get("kind", "fillet")
     if kind == "fillet" and length and number("pitch"):
@@ -60,12 +63,12 @@ def weld_layout(mark, font, text_height_mm=3.0):
                 height_mm=height, right_gap_mm=right_gap, size=size, length=length, root=root, angle=angle)
 
 
-def draw_weld(painter, anchor, mark, scale, selected=False, settings=None):
+def draw_weld(painter, anchor, mark, scale, selected=False, settings=None, *, mask_values=False):
     """Draw the single-reference-line convention of Fakury §10.9.4."""
     settings = settings or {}
     scale = max(scale, 0.01)
     text_height = float(settings.get("weld_text_height_mm", 3.0))
-    layout = weld_layout(mark, painter.font(), text_height)
+    layout = weld_layout(mark, painter.font(), text_height, mask_values=mask_values)
     offset = mark.get("offset_mm", (18.0, -16.0))
     elbow = anchor + QPointF(float(offset[0]) * scale, float(offset[1]) * scale)
     right = mark.get("direction", "right") == "right"
@@ -145,6 +148,8 @@ def draw_weld(painter, anchor, mark, scale, selected=False, settings=None):
                  y + side * (abs(h) + (3.5 if contour != "none" else 1.2) * scale + metrics.height() / 2),
                  layout["angle"])
     tail = str(mark.get("tail", "")).strip()
+    if mask_values:
+        tail = mask_numeric_values(tail)
     if tail:
         direction = 1 if right else -1
         for dy in (-3, 3):

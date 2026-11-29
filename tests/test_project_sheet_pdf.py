@@ -1,5 +1,6 @@
 """PDF export keeps the sheet drawing, physical page and live editing state."""
 import copy
+import math
 import os
 import sys
 
@@ -150,11 +151,78 @@ def test_button_stays_bottom_right_and_waits_for_linework(sheet):
         assert height-button.geometry().bottom()-1 == 24
     workspace.set_linework_updating(True)
     assert not button.isEnabled()
+    assert not workspace.preliminary_button.isEnabled()
     workspace.set_linework_updating(False)
     assert button.isEnabled()
+    assert workspace.preliminary_button.isEnabled()
 
 
-def test_export_dialog_saves_pdf_and_remembers_selected_folder(sheet, tmp_path, monkeypatch):
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('300', '?'), ('50,5', '?'), ('50.5', '?'),
+    ('-12,50', '?'), ('+7,654 m', '? m'), ('76,543°', '?°'),
+    ('W 360 x 32,9', 'W ? x ?'), ('CH 6,3', 'CH ?'),
+    ('L 2 x 2 x 3/8', 'L ? x ? x ?'),
+])
+def test_dimension_mask_preserves_punctuation_and_units(text, expected):
+    from osa.ui.preliminary import mask_numeric_values
+    assert mask_numeric_values(text) == expected
+
+
+@pytest.mark.parametrize('kind', ['linear', 'angular', 'level'])
+def test_preliminary_masks_dimension_values_but_keeps_linework(sheet, tmp_path, kind):
+    _app, _window, workspace = sheet
+    dimension = dict(start=(0., 0.), end=(2., 0.), offset=(0., -.15),
+                     unit='mm', decimal_places=0, value_override=7.654321)
+    expected = '7654'
+    if kind == 'angular':
+        dimension.update(kind=kind, vertex=(0., 0.), start=(2., 0.), end=(0., 2.),
+                         offset=(.4, .4), value_override=76.54321, decimal_places=3)
+        expected = '76,543'
+    elif kind == 'level':
+        dimension.update(kind=kind, offset=(.4, .2), unit='m', decimal_places=3)
+        expected = '7,654'
+    workspace._sheet_views[0]['dimensions'] = [dimension]
+    workspace._sheet_views[0]['projection'] = dict(plane='XZ', coordinate=0.)
+    original = copy.deepcopy(workspace._sheet_views)
+    workspace._project_settings['preliminary_dimensions'] = True
+    workspace._project_settings['preliminary_weld_marks'] = False
+    paths = {mode: tmp_path/f'{mode}.pdf' for mode in ('normal', 'hidden', 'shown')}
+    export_sheet_pdf(workspace, paths['normal'])
+    export_sheet_pdf(workspace, paths['hidden'], preliminary=True)
+    workspace._project_settings['preliminary_dimensions'] = False
+    export_sheet_pdf(workspace, paths['shown'], preliminary=True)
+    documents = {mode: open_pdf(path) for mode, path in paths.items()}
+    assert_pdf_contains_text(documents['normal'], paths['normal'], expected)
+    assert_pdf_contains_text(documents['shown'], paths['shown'], expected)
+    assert expected not in documents['hidden'].getAllText(0).text()
+    masked = '?'
+    assert_pdf_contains_text(documents['hidden'], paths['hidden'], masked)
+    assert workspace._sheet_views == original
+    assert not hasattr(workspace, '_show_dimension_values')
+
+    def red_pixels(document):
+        image = document.render(0, QSize(1587, 1123)).convertToFormat(QImage.Format.Format_RGBA8888)
+        pixels = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(image.height(), image.width(), 4)
+        return ((pixels[:, :, 0] > 180) & (pixels[:, :, 1] < 100) & (pixels[:, :, 2] < 100)).copy()
+
+    normal, hidden = red_pixels(documents['normal']), red_pixels(documents['hidden'])
+    assert normal.any()
+    # The fixed notice intentionally overlays the drawing. Compare the original
+    # dimension strokes outside its frame, where they must remain unchanged.
+    from osa.ui.sheet_tables import PreliminaryNoticeLayout
+    from osa.ui.project_sheet import default_project_settings
+    notice = PreliminaryNoticeLayout(default_project_settings(), 175., workspace.font())
+    factor = 96 / 25.4
+    left = int((workspace._settings.get('margin_left_mm', 25.) + 10) * factor) - 2
+    top = int((workspace._settings.get('margin_top_mm', 10.) + 10) * factor) - 2
+    normal[top:top + math.ceil(notice.height_mm * factor) + 4,
+           left:left + math.ceil(notice.width_mm * factor) + 4] = False
+    assert normal.any()
+    assert hidden[normal].all(), 'Dimension lines and symbols must remain unchanged'
+
+
+@pytest.mark.parametrize('preliminary', [False, True])
+def test_export_dialog_saves_pdf_and_remembers_selected_folder(sheet, tmp_path, monkeypatch, preliminary):
     from types import SimpleNamespace
     import osa.ui.main_window as module
     _app, _window, workspace = sheet
@@ -166,13 +234,104 @@ def test_export_dialog_saves_pdf_and_remembers_selected_folder(sheet, tmp_path, 
     monkeypatch.setattr(module.QFileDialog, 'getSaveFileName', lambda *args: (str(selected), ''))
     monkeypatch.setattr(module, 'DetailingExportSuccessDialog',
                         lambda _parent, message: SimpleNamespace(exec=lambda: messages.append(message)))
-    module.MainWindow.export_project_pdf(fake)
+    module.MainWindow.export_project_pdf(fake, preliminary=preliminary)
     assert not errors and messages == ['Arquivo PDF exportado com sucesso']
     assert selected.with_suffix('.pdf').exists()
+    document = open_pdf(selected.with_suffix('.pdf'))
+    if preliminary:
+        assert '2000' not in document.getAllText(0).text()
+    else:
+        assert_pdf_contains_text(document, selected.with_suffix('.pdf'), '2000')
     assert settings.value('detailing/pdfDirectory') == str(tmp_path)
     monkeypatch.setattr(module.QFileDialog, 'getSaveFileName', lambda *args: ('', ''))
-    module.MainWindow.export_project_pdf(fake)
+    module.MainWindow.export_project_pdf(fake, preliminary=preliminary)
     assert len(messages) == 1
+
+
+def test_preliminary_settings_save_and_reopen(sheet):
+    from osa.ui.dialogs import ProjectSheetSettingsDialog
+    from PySide6.QtWidgets import QListWidget
+    _app, _window, workspace = sheet
+    dialog = ProjectSheetSettingsDialog(workspace._sheet_name, workspace._settings,
+                                        workspace._project_settings, 1)
+    navigation = dialog.findChild(QListWidget)
+    assert 'Preliminar' in [navigation.item(i).text() for i in range(navigation.count())]
+    assert dialog.preliminary_dimensions_check.isChecked()
+    assert dialog.preliminary_element_identifiers_check.isChecked()
+    assert dialog.preliminary_weld_marks_check.isChecked()
+    assert all(checkbox.isChecked() for checkbox in dialog.preliminary_table_checks.values())
+    dialog.preliminary_table_checks['accessories'].setChecked(False)
+    dialog.preliminary_weld_marks_check.setChecked(False)
+    dialog.preliminary_element_identifiers_check.setChecked(False)
+    dialog.preliminary_dimensions_check.setChecked(True)
+    dialog._save()
+    reopened = ProjectSheetSettingsDialog(workspace._sheet_name, workspace._settings,
+                                          dialog.result_project_settings, 1)
+    assert reopened.preliminary_dimensions_check.isChecked()
+    assert not reopened.preliminary_element_identifiers_check.isChecked()
+    assert not reopened.preliminary_weld_marks_check.isChecked()
+    assert not reopened.preliminary_table_checks['accessories'].isChecked()
+    assert reopened.preliminary_table_checks['steel_profiles'].isChecked()
+    reopened.preliminary_dimensions_check.setChecked(False)
+    reopened._save()
+    assert not reopened.result_project_settings['preliminary_dimensions']
+
+
+@pytest.mark.parametrize('layout', ['plain', 'legacy', 'runs', 'wrapped', 'unwrapped'])
+def test_preliminary_masks_element_identifiers_in_all_text_layouts(sheet, tmp_path, layout):
+    _app, _window, workspace = sheet
+    identifier = dict(text='W 360 x 32,9', projected_point=(2.3, .3))
+    if layout == 'legacy':
+        identifier['text_lines'] = ['W 360 x 32,9']
+    if layout in {'runs', 'wrapped', 'unwrapped'}:
+        identifier['text_runs'] = [[dict(text='W 360 x 32,9', role='section')]]
+    if layout in {'wrapped', 'unwrapped'}:
+        identifier['width_mm'] = 80.
+    if layout == 'unwrapped':
+        identifier['unwrapped_text'] = 'W 360 x 32,9'
+    workspace._sheet_views[0]['identifications'] = [identifier]
+    original = copy.deepcopy(workspace._sheet_views)
+    for preliminary, hide in ((False, True), (True, False), (True, True)):
+        workspace._project_settings['preliminary_element_identifiers'] = hide
+        # Dimension visibility is independent of identifier visibility.
+        workspace._project_settings['preliminary_dimensions'] = False
+        path = tmp_path/f'{preliminary}-{hide}.pdf'
+        export_sheet_pdf(workspace, path, preliminary=preliminary)
+        document = open_pdf(path)
+        if preliminary and hide:
+            assert_pdf_contains_text(document, path, 'W ? x ?', '2000')
+            text = document.getAllText(0).text()
+            assert '360' not in text and '32,9' not in text
+        else:
+            assert_pdf_contains_text(document, path, 'W 360 x 32,9', '2000')
+        assert workspace._sheet_views == original
+
+
+@pytest.mark.parametrize('kind', ['fillet', 'square', 'bevel', 'v'])
+def test_preliminary_weld_values_are_masked_in_pdf(sheet, tmp_path, kind):
+    _app, _window, workspace = sheet
+    mark = dict(DEFAULTS, kind=kind, side='both', size=8.75, length=123.5,
+                pitch=234.5, root=2.75, angle=67.5, tail='SMAW E7018',
+                all_around=True, field=True, point=(1.8, .25), offset_mm=(22., -18.))
+    workspace._sheet_views[0]['weld_marks'] = [mark]
+    original = copy.deepcopy(workspace._sheet_views)
+    for preliminary, hide in ((False, True), (True, False), (True, True)):
+        workspace._project_settings['preliminary_weld_marks'] = hide
+        path = tmp_path/f'weld-{preliminary}-{hide}.pdf'
+        export_sheet_pdf(workspace, path, preliminary=preliminary)
+        document = open_pdf(path)
+        if preliminary and hide:
+            assert_pdf_contains_text(document, path, '?', 'SMAW E?')
+            text = document.getAllText(0).text()
+            for numeric in ('8,75', '123,5', '234,5', '2,75', '67,5', '7018'):
+                assert numeric not in text
+            if kind == 'fillet':
+                assert_pdf_contains_text(document, path, '?-?')
+            elif kind in {'bevel', 'v'}:
+                assert_pdf_contains_text(document, path, '?°')
+        else:
+            assert_pdf_contains_text(document, path, '8,75', '123,5', 'SMAW E7018')
+        assert workspace._sheet_views == original
 
 
 def test_pdf_is_independent_of_zoom_pan_selection_and_preview(sheet, tmp_path):
@@ -217,3 +376,145 @@ def test_pdf_model_strokes_are_half_point_and_annotations_three_quarter_point(sh
                  for value in re.findall(rb"([0-9]+(?:\.[0-9]+)?)\s+w\b", data)}
     assert widths_pt == {.5, .75}
     assert not hasattr(workspace, "_pdf_model_line_width")
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+@pytest.mark.parametrize('identity', ['V12', 'Viga do galpão 25'])
+def test_preliminary_preserves_element_names_and_identities(sheet, tmp_path, wrapped, identity):
+    _app, _window, workspace = sheet
+    identifier = dict(kind='bar', element='V12', text=f'{identity} W 360 x 32,9',
+                      projected_point=(2.3, .3), text_runs=[[
+                          dict(text=identity, role='element'),
+                          dict(text=' W 360 x 32,9', role='section'),
+                      ]])
+    if wrapped:
+        identifier['width_mm'] = 100.
+    workspace._sheet_views[0]['identifications'] = [identifier]
+    path = tmp_path/'identity.pdf'
+    export_sheet_pdf(workspace, path, preliminary=True)
+    document = open_pdf(path)
+    assert_pdf_contains_text(document, path, identity, 'W ? x ?')
+    text = document.getAllText(0).text()
+    assert '360' not in text and '32,9' not in text
+
+
+@pytest.mark.parametrize('kind', ['steel_profiles', 'steel_plates', 'accessories'])
+def test_preliminary_tables_mask_cells_and_preserve_global_weight(sheet, tmp_path, kind):
+    _app, _window, workspace = sheet
+    workspace._sheet_views = ()
+    workspace._settings['tables'] = [dict(kind=kind, position=(.05, .05))]
+    workspace._sheet_texts = []
+    rows = [dict(profile='W 360 x 32,9', plate='CH 237 x 6,35', material='ASTM A572 Gr 50',
+                 family='Barra Retangular', geometry=(('b', 100.), ('h', 200.)),
+                 linear_mass=32.91, length=8.73, total_mass=287.32),
+            dict(profile='HP 310 x 79', plate='CH 219 x 8,75', material='ASTM A36',
+                 family='Barra Retangular', geometry=(('b', 80.), ('h', 160.)),
+                 linear_mass=79.13, length=7.62, total_mass=602.97)]
+    if kind == 'accessories':
+        rows = [dict(name='Barra Redonda Ø 17,25 x 345,67 Aço Especial X', quantity=123,
+                     materials=('Aço Especial X',)),
+                dict(name='Porca Sextavada Ø 17,25', quantity=321),
+                dict(name='Arruela Lisa Ø 17,25 SAE1020', quantity=432),
+                dict(name='F-01', quantity=567, preserve_name=True)]
+        workspace.accessory_rows_provider = lambda: rows
+        expected_masked = ['Barra Redonda Ø ? x ? ?', 'Porca Sextavada Ø ?', 'Arruela Lisa Ø ? ?', 'F-01']
+        forbidden = ['17,25', '345,67', 'Aço Especial X', 'SAE1020', '123', '321', '432', '567']
+        expected_normal = ['Barra Redonda Ø 17,25', 'Aço Especial X', '123']
+    else:
+        if kind == 'steel_profiles':
+            workspace.steel_profile_rows_provider = lambda: rows
+            expected_masked = ['W ? x ?', 'HP ? x ?']
+            forbidden = ['360', '32,9', '310', '79']
+            expected_normal = ['W 360 x 32,9']
+        else:
+            workspace.steel_plate_rows_provider = lambda: rows
+            expected_masked = ['CH ? x ?']
+            forbidden = ['237', '6,35', '219', '8,75']
+            expected_normal = ['CH 237 x 6,35']
+        expected_masked += ['PESO GLOBAL', '890,29']
+        forbidden += ['ASTM', '32,91', '8,73', '287,32', '79,13', '7,62', '602,97']
+        expected_normal += ['ASTM A572 Gr 50', '32,91', '8,73', '287,32', '890,29']
+    original = copy.deepcopy(rows)
+    for preliminary, hide in ((False, True), (True, False), (True, True)):
+        workspace._project_settings[f'preliminary_{kind}'] = hide
+        path = tmp_path/f'table-{preliminary}-{hide}.pdf'
+        export_sheet_pdf(workspace, path, preliminary=preliminary)
+        document = open_pdf(path)
+        if preliminary and hide:
+            assert_pdf_contains_text(document, path, *expected_masked)
+            text = document.getAllText(0).text()
+            for value in forbidden:
+                assert value not in text
+        else:
+            assert_pdf_contains_text(document, path, *expected_normal)
+        assert rows == original
+
+
+def test_preliminary_notice_is_automatic_and_lists_only_enabled_options(sheet, tmp_path):
+    _app, _window, workspace = sheet
+    original = copy.deepcopy(workspace._settings)
+    workspace._project_settings.update(preliminary_dimensions=True,
+        preliminary_element_identifiers=False, preliminary_weld_marks=False,
+        preliminary_steel_profiles=False, preliminary_steel_plates=False, preliminary_accessories=False)
+    normal, preliminary = tmp_path/'regular.pdf', tmp_path/'preliminary.pdf'
+    export_sheet_pdf(workspace, normal)
+    export_sheet_pdf(workspace, preliminary, preliminary=True)
+    assert 'Projeto preliminar' not in open_pdf(normal).getAllText(0).text()
+    document = open_pdf(preliminary)
+    assert_pdf_contains_text(document, preliminary, 'Projeto preliminar', 'versão final do projeto',
+                             'Nesta emissão, estão ocultados: valores das cotas.')
+    text = document.getAllText(0).text()
+    assert 'dimensões das seções dos elementos' not in text
+    assert 'valores das marcas de solda' not in text
+    assert 'dimensões, materiais e quantidades da lista de acessórios' not in text
+    assert workspace._settings == original
+
+
+def test_preliminary_notice_uses_four_mm_type_and_enabled_defaults(sheet):
+    from osa.ui.preliminary import PRELIMINARY_HIDDEN_INFORMATION
+    from osa.ui.project_sheet import default_project_settings
+    from osa.ui.sheet_tables import PreliminaryNoticeLayout
+    _app, _window, workspace = sheet
+    settings = default_project_settings()
+    notice = PreliminaryNoticeLayout(settings, 175., workspace.font())
+    for document in (notice._title, notice._body):
+        assert document.defaultFont().pointSizeF() * 25.4 / 72 == pytest.approx(4.)
+        assert document.size().width() <= (175. - 8.) * notice._units + .01
+    for key, description in PRELIMINARY_HIDDEN_INFORMATION:
+        assert settings[f'preliminary_{key}'] is True
+        assert description in notice._body.toPlainText()
+
+
+@pytest.mark.parametrize('scale', [96 / 25.4, 300 / 25.4])
+def test_preliminary_notice_has_fixed_offset_even_on_occupied_sheet(sheet, monkeypatch, scale):
+    import osa.ui.project_sheet_pdf as module
+    _app, _window, workspace = sheet
+    area = QRectF(25 * scale, 10 * scale, 385 * scale, 277 * scale)
+    workspace._drawing_area = area
+    workspace._view_hit_rects = {0: QRectF(area)}
+    workspace._sheet_table_hit_rects = {0: QRectF(area)}
+    captured = []
+    monkeypatch.setattr(module.PreliminaryNoticeLayout, 'draw',
+                        lambda self, painter, origin, factor: captured.append((origin, factor, self.width_mm)))
+    module._draw_preliminary_notice(workspace, None, scale)
+    origin, factor, width = captured[0]
+    assert origin.x() == pytest.approx(35 * scale)
+    assert origin.y() == pytest.approx(20 * scale)
+    assert factor == scale and width == 175.
+
+
+def test_preliminary_notice_background_is_translucent_white(sheet):
+    from osa.ui.sheet_tables import PreliminaryNoticeLayout
+    _app, _window, workspace = sheet
+    image = QImage(800, 400, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.black)
+    painter = QPainter(image)
+    notice = PreliminaryNoticeLayout(workspace._project_settings, 175., workspace.font())
+    notice.draw(painter, QPointF(10, 10), 3.)
+    painter.end()
+    # Inside the frame padding, away from text and border: the black drawing
+    # remains visible beneath the white fill, while the outside is untouched.
+    color = image.pixelColor(16, 40)
+    assert color.red() == color.green() == color.blue()
+    assert 180 < color.red() < 255
+    assert image.pixelColor(0, 0).red() == 0

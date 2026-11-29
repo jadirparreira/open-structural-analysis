@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import copy
 import math
+from .preliminary import mask_numeric_values, mask_accessory_name, preliminary_notice_text
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QTextDocument
+from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -95,7 +96,7 @@ class RevisionTableLayout:
         self._device.setDotsPerMeterY(round(96.0 / 0.0254))
         self._units = self._device.logicalDpiY() / 25.4
         self._font = QFont(font)
-        self._font.setPointSizeF(4.0 * 72.0 / 25.4)
+        self._font.setPointSizeF(3.0 * 72.0 / 25.4)
         self._padding = 1.2
         self._widths = [width_mm * ratio for ratio in (0.08, 0.50, 0.22, 0.20)]
         self._title = self._document(TABLE_TITLES[kind].upper(), width_mm, Qt.AlignCenter)
@@ -163,14 +164,57 @@ class RevisionTableLayout:
         painter.restore()
 
 
+class PreliminaryNoticeLayout(RevisionTableLayout):
+    """Automatic preliminary notice, with 4 mm type and a rounded red frame."""
+
+    def __init__(self, settings: dict, width_mm: float, font: QFont):
+        super().__init__("sheet_revisions", [], width_mm, font)
+        self._padding = 4.0
+        self._font.setPointSizeF(4.0 * 72.0 / 25.4)
+        self._font.setBold(True)
+        self._title = self._document("Projeto preliminar", width_mm, Qt.AlignLeft)
+        self._font.setBold(False)
+        self._body = self._document(preliminary_notice_text(settings), width_mm, Qt.AlignLeft)
+        self._title_height = self._title.size().height() / self._units
+        self.height_mm = (2 * self._padding + self._title_height + 3.0
+                          + self._body.size().height() / self._units)
+
+    def draw(self, painter: QPainter, origin: QPointF, pixels_per_mm: float) -> None:
+        painter.save()
+        painter.translate(origin)
+        painter.scale(pixels_per_mm, pixels_per_mm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.setPen(QPen(QColor("#d1242f"), 0.35))
+        painter.setBrush(QColor(255, 255, 255, 217))
+        painter.drawRoundedRect(QRectF(0, 0, self.width_mm, self.height_mm), 3.0, 3.0)
+        for document, top, color in (
+            (self._title, self._padding, "#d1242f"),
+            (self._body, self._padding + self._title_height + 3.0, "#24292f"),
+        ):
+            # QTextDocument paints its own text; set the default color explicitly.
+            context = QAbstractTextDocumentLayout.PaintContext()
+            context.palette.setColor(context.palette.ColorRole.Text, QColor(color))
+            painter.save()
+            painter.translate(self._padding, top)
+            painter.scale(1 / self._units, 1 / self._units)
+            document.documentLayout().draw(painter, context)
+            painter.restore()
+        painter.restore()
+
+
 class AccessoriesTableLayout(RevisionTableLayout):
     """Accessory names and integer counts, sharing the sheet table grid."""
 
-    def __init__(self, rows: list[dict], width_mm: float, font: QFont):
+    def __init__(self, rows: list[dict], width_mm: float, font: QFont, *, mask_values=False):
         super().__init__("accessories", [], width_mm, font)
         self._widths = [width_mm * 0.8, width_mm * 0.2]
         values = [("ITEM", "QUANTIDADE")]
-        values.extend((row["name"], str(row["quantity"])) for row in rows)
+        values.extend((
+            (row["name"] if row.get("preserve_name") else mask_accessory_name(row["name"], row.get("materials", ())))
+            if mask_values else row["name"],
+            "?" if mask_values else str(row["quantity"]),
+        ) for row in rows)
         self._rows = []
         for row_index, row in enumerate(values):
             docs = [self._document(value, width, Qt.AlignLeft if row_index > 0 and column == 0 else Qt.AlignCenter)
@@ -188,7 +232,7 @@ class SteelProfilesTableLayout(RevisionTableLayout):
     _name_heading = "PERFIL"
     _show_icons = True
 
-    def __init__(self, rows: list[dict], width_mm: float, font: QFont):
+    def __init__(self, rows: list[dict], width_mm: float, font: QFont, *, mask_values=False):
         from osa.sections.geometry import section_shape
 
         super().__init__(self._kind, [], width_mm, font)
@@ -197,7 +241,9 @@ class SteelProfilesTableLayout(RevisionTableLayout):
         self._cell_leading = {}
         self._icons = []
         values = [(self._name_heading, "MATERIAL", "PESO LINEAR\nkg/m", "COMPRIMENTO\nm", "PESO TOTAL\nkg")]
-        values.extend((row[self._name_key], row["material"], _table_number(row["linear_mass"]),
+        values.extend((mask_numeric_values(row[self._name_key]), "?", "?", "?", "?")
+                      if mask_values else
+                      (row[self._name_key], row["material"], _table_number(row["linear_mass"]),
                        _table_number(row["length"]), _table_number(row["total_mass"])) for row in rows)
         for row_index, values_row in enumerate(values):
             docs = []

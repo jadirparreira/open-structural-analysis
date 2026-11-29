@@ -63,7 +63,7 @@ def test_fastener_labels_share_takeoff_names_and_quantity():
         model = model_with_base(identity)
         name, quantity = component_identifier(model, 'component_fastener', 'N')
         rows = component_accessory_rows(model)
-        assert {'name':name, 'quantity':quantity} in rows
+        assert any(row['name'] == name and row['quantity'] == quantity for row in rows)
         item = dict(kind='component_fastener', element='N')
         update_component_identifier(model, item)
         assert ' '.join(item['text_lines']).endswith('(4X)')

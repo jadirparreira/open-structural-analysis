@@ -20,6 +20,48 @@ def test_sides_follow_fakury_single_reference_line(side, expected):
     assert symbol_sides({"side": side}) == expected
 
 
+@pytest.mark.parametrize('kind', ['fillet', 'square', 'bevel', 'v'])
+@pytest.mark.parametrize('side', ['arrow', 'other', 'both'])
+def test_preliminary_weld_paints_only_masked_values_and_preserves_symbols(kind, side):
+    app = QApplication.instance() or QApplication([])
+    mark = dict(DEFAULTS, kind=kind, side=side, size=8.75, length=123.5, pitch=234.5,
+                root=2.75, angle=67.5, tail='SMAW E7018', all_around=True, field=True,
+                contour='convex')
+    class Spy:
+        def __init__(self, painter):
+            self.painter, self.texts, self.paths, self.polygons = painter, [], [], []
+        def __getattr__(self, name):
+            return getattr(self.painter, name)
+        def drawText(self, point, text):
+            self.texts.append(text)
+            self.painter.drawText(point, text)
+        def drawPath(self, path):
+            self.paths.append(path)
+            self.painter.drawPath(path)
+        def drawPolygon(self, polygon):
+            self.polygons.append(polygon)
+            self.painter.drawPolygon(polygon)
+    results = []
+    for mask in (False, True):
+        image = QImage(800, 600, QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(image)
+        spy = Spy(painter)
+        draw_weld(spy, QPointF(50, 300), mark, 3, mask_values=mask)
+        painter.end()
+        results.append(spy)
+    normal, masked = results
+    assert len(masked.texts) == len(normal.texts)
+    assert all(not any(c.isdecimal() for c in text) for text in masked.texts)
+    assert 'SMAW E?' in masked.texts
+    assert '?' in masked.texts
+    if kind == 'fillet':
+        assert '?-?' in masked.texts
+    if kind in {'bevel', 'v'}:
+        assert '?°' in masked.texts
+    assert [path.elementCount() for path in masked.paths] == [path.elementCount() for path in normal.paths]
+    assert len(masked.polygons) == len(normal.polygons) == 2
+
+
 @pytest.fixture
 def scene():
     app = QApplication.instance() or QApplication([])

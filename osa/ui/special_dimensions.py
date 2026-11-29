@@ -1,5 +1,6 @@
 """Angular and elevation dimensions in the same paper renderer as linear ones."""
 import math
+from .preliminary import mask_numeric_values
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainterPath, QPen, QPolygonF
 
@@ -105,6 +106,8 @@ def dimension_layout(ws, view_index, dimension, font):
                                    tip+tangent*arrow-normal*arrow*.25]))
         value = float(dimension.get("value_override", math.degrees(span)))
         text = f'{value:.{decimals}f}'.replace('.', ',')+'°'
+        if not getattr(ws, '_show_dimension_values', True):
+            text = mask_numeric_values(text)
         bisector = a+span/2
         clearance = (abs(math.cos(bisector))*metrics.horizontalAdvance(text)/2
                      + abs(math.sin(bisector))*metrics.height()/2 + 1.5*scale)
@@ -123,6 +126,8 @@ def dimension_layout(ws, view_index, dimension, font):
         if abs(value) < .5*10**(-decimals):
             value = 0.
         text = f'{value:+.{decimals}f}'.replace('.', ',')+' '+unit
+        if not getattr(ws, '_show_dimension_values', True):
+            text = mask_numeric_values(text)
         size = float(setting('symbol_height_mm'))*scale
         path.moveTo(anchor+QPointF(-size, 0)); path.lineTo(anchor+QPointF(size, 0))
         fills.append(QPolygonF([anchor, anchor+QPointF(-size/2, -size), anchor+QPointF(size/2, -size)]))

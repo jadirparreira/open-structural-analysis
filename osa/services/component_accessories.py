@@ -48,12 +48,22 @@ _COMPONENT_PROVIDERS = {"base_plate": _base_plate_accessories}
 def component_accessory_rows(model) -> list[dict]:
     """Group matching final names across every applied component instance."""
     quantities = Counter()
+    materials = {}
+    preserved_names = set()
     for node in model.nodes.values():
         component = node.component
         if component is None:
             continue
         provider = _COMPONENT_PROVIDERS.get(component.component_id)
         if provider is not None:
-            for name, quantity in provider(dict(component.parameters)):
+            parameters = dict(component.parameters)
+            for name, quantity in provider(parameters):
                 quantities[name] += quantity
-    return [{"name": name, "quantity": quantities[name]} for name in sorted(quantities, key=str.casefold)]
+                if component.component_id == "base_plate" and name == base_plate_fastener_name(parameters):
+                    material = str(parameters.get("material_fixador", "SAE 1020")).strip() or "SAE 1020"
+                    materials.setdefault(name, set()).add(material)
+                    if str(parameters.get("identificacao_fixador", "")).strip():
+                        preserved_names.add(name)
+    return [{"name": name, "quantity": quantities[name],
+             "materials": tuple(sorted(materials.get(name, ()))), "preserve_name": name in preserved_names}
+            for name in sorted(quantities, key=str.casefold)]

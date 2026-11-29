@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import base64
 from .special_dimensions import SPECIAL_DIMENSION_DEFAULTS, make_dimension, dimension_layout, draw_dimension, angular_geometry
+from .preliminary import mask_numeric_values, preliminary_identifier_text
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Signal
@@ -796,6 +797,12 @@ def default_project_sheet_settings(sheet_name: str) -> dict:
 
 def default_project_settings() -> dict:
     return {
+        "preliminary_dimensions": True,
+        "preliminary_element_identifiers": True,
+        "preliminary_weld_marks": True,
+        "preliminary_steel_profiles": True,
+        "preliminary_steel_plates": True,
+        "preliminary_accessories": True,
         "client": "",
         "work": "",
         "address": "",
@@ -935,6 +942,21 @@ class ProjectSheetWorkspace(QWidget):
         self.export_button.setToolTip("Exportar a folha ativa para PDF")
         self.export_button.setAccessibleName("Exportar projeto para PDF")
         self.export_button.adjustSize()
+        self.preliminary_button = QPushButton(self)
+        self.preliminary_button.setObjectName("secondaryButton")
+        self.preliminary_button.setStyleSheet("padding: 0; min-height: 0;")
+        self.preliminary_button.setIcon(QIcon(str(
+            Path(__file__).parents[1] / "resources" / "icons" / "rectangle-dashed.svg"
+        )))
+        self.preliminary_button.setIconSize(QSize(24, 24))
+        self.preliminary_button.setAccessibleName("Exportar projeto preliminar")
+        # Palettes imports the sheet defaults, so load its tooltip after module initialization.
+        from .palettes import PaletteTooltip
+        self._preliminary_tooltip = PaletteTooltip(self)
+        self._preliminary_tooltip.hide()
+        self._preliminary_tooltip.track(
+            self.preliminary_button, "Exportar projeto preliminar", placement="above",
+        )
         self._sheet_name = "01 - Folha Geral"
         self._settings = default_project_sheet_settings(self._sheet_name)
         self._project_settings = default_project_settings()
@@ -1131,6 +1153,7 @@ class ProjectSheetWorkspace(QWidget):
         self._linework_update_label.move(max(0, self.width() - self._linework_update_label.width() - 20), 14)
         self._linework_update_label.setVisible(updating)
         self.export_button.setEnabled(not updating)
+        self.preliminary_button.setEnabled(not updating)
         if updating:
             self._linework_update_label.raise_()
 
@@ -2103,6 +2126,12 @@ class ProjectSheetWorkspace(QWidget):
         self.export_button.move(max(0, self.width()-self.export_button.width()-24),
                                 max(0, self.height()-self.export_button.height()-24))
         self.export_button.raise_()
+        self.preliminary_button.setFixedSize(self.export_button.height(), self.export_button.height())
+        self.preliminary_button.move(
+            max(0, self.export_button.x() - self.preliminary_button.width() - 8),
+            self.export_button.y(),
+        )
+        self.preliminary_button.raise_()
 
     def paper_size_mm(self) -> tuple[float, float]:
         paper_size = self._settings.get("paper_size", "A3")
@@ -2741,9 +2770,11 @@ class ProjectSheetWorkspace(QWidget):
                         if not isinstance(raw_run, dict):
                             continue
                         run_text = str(raw_run.get("text", ""))
+                        role = str(raw_run.get("role", "element"))
+                        if not getattr(self, "_show_element_identifier_values", True):
+                            run_text = preliminary_identifier_text(run_text, role, identification)
                         if not run_text:
                             continue
-                        role = str(raw_run.get("role", "element"))
                         key = (
                             "view_section_text_height_mm"
                             if role == "section" else "view_element_text_height_mm"
@@ -2795,7 +2826,10 @@ class ProjectSheetWorkspace(QWidget):
                             font.setPointSizeF(height * 72 / 25.4)
                             fmt = QTextCharFormat()
                             fmt.setFont(font)
-                            cursor.insertText(str(run.get("text", "")), fmt)
+                            run_text = str(run.get("text", ""))
+                            if not getattr(self, "_show_element_identifier_values", True):
+                                run_text = preliminary_identifier_text(run_text, role, identification)
+                            cursor.insertText(run_text, fmt)
                     text_width = max(5., float(identification["width_mm"])) * scale
                     document.setTextWidth(text_width / scale * dpi_scale)
                     bottom = top + max(float(identification.get("height_mm", 0.))*scale,
@@ -3226,21 +3260,22 @@ class ProjectSheetWorkspace(QWidget):
                 rows = revision_rows_for(self._settings, self._project_settings, kind)
             font = QFont(self.font())
             if kind == "accessories":
-                fields = ("name", "quantity")
+                fields = ("name", "quantity", "materials", "preserve_name")
             elif kind in {"steel_profiles", "steel_plates"}:
                 fields = ("profile", "plate", "family", "geometry", "material", "linear_mass", "length", "total_mass")
             else:
                 fields = ("number", "change", "responsible", "date")
-            signature = (kind, width_mm, font.toString(),
+            mask_values = kind in getattr(self, "_masked_table_kinds", ())
+            signature = (kind, width_mm, font.toString(), mask_values,
                          tuple(tuple(row.get(key, "") for key in fields) for row in rows))
             cached = self._sheet_table_layouts.get(index)
             if cached is None or cached[0] != signature:
                 if kind == "steel_profiles":
-                    layout = SteelProfilesTableLayout(rows, width_mm, font)
+                    layout = SteelProfilesTableLayout(rows, width_mm, font, mask_values=mask_values)
                 elif kind == "steel_plates":
-                    layout = SteelPlatesTableLayout(rows, width_mm, font)
+                    layout = SteelPlatesTableLayout(rows, width_mm, font, mask_values=mask_values)
                 elif kind == "accessories":
-                    layout = AccessoriesTableLayout(rows, width_mm, font)
+                    layout = AccessoriesTableLayout(rows, width_mm, font, mask_values=mask_values)
                 else:
                     layout = RevisionTableLayout(kind, rows, width_mm, font)
                 self._sheet_table_layouts[index] = (signature, layout)
@@ -5252,6 +5287,8 @@ class ProjectSheetWorkspace(QWidget):
             decimal_places = 0
         displayed_value = float(dimension.get("value_override", numeric_value)) * unit_scale
         text = f"{displayed_value:.{decimal_places}f}"
+        if not getattr(self, "_show_dimension_values", True):
+            text = mask_numeric_values(text)
         font = QFont(painter.font())
         height_mm = float(self._project_settings.get("dimension_text_height_mm", 3.0))
         font.setPixelSize(max(1, round(height_mm * self._sheet_pixels_per_mm)))
