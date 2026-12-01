@@ -1,8 +1,8 @@
 """Laudo técnico da estrutura em LaTeX, com figuras geradas a partir do modelo.
 
 O documento segue a estrutura de um laudo de verificação estrutural: capa,
-sumário, objeto, descrição, normas, materiais, ações e combinações, critérios
-de cálculo, ELU, ELS, deformadas, geometria, quantitativo e conclusões. As
+sumário, objeto, descrição, geometria, normas, materiais, critérios de cálculo,
+ações e combinações, resultados, ELU, ELS, quantitativo e conclusões. As
 seções são preenchidas com os dados do modelo, da análise e das verificações.
 O ``.tex`` fica editável para o engenheiro complementar o texto.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from copy import copy
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,8 +19,14 @@ from datetime import date
 from pathlib import Path
 
 import numpy as np
+from osa.domain.scene_views import visible_node_names
 
 from . import figures
+from .geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS
+from .geometry_annexes import geometry_annexes
+from .table_pagination import paginate_longtables
+from .memorial_text import object_paragraphs
+from .memorial_description import DESCRIPTION_CATEGORIES, PLATE_CATEGORIES, description_text
 from .latex import (
     DocumentStyle,
     LatexCompilationError,
@@ -35,12 +42,6 @@ from .latex import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_STANDARDS = (
-    "ABNT NBR 8800:2024 -- Projeto de estruturas de aço e de estruturas mistas de aço e concreto de edifícios.",
-    "ABNT NBR 8681:2003 -- Ações e segurança nas estruturas.",
-    "ABNT NBR 6120:2019 -- Ações para o cálculo de estruturas de edificações.",
-    "ABNT NBR 6123:2023 -- Forças devidas ao vento em edificações.",
-)
 LIMIT_STATE_LABELS = {"ELU": "ELU", "ELS": "ELS", "CAR": "Característica"}
 MAX_DEFORMED_FIGURES = 8
 _GRAVITY = 9.80665
@@ -55,18 +56,35 @@ class ReportOptions:
     location: str = ""
     author: str = ""
     crea: str = ""
+    crea_state: str = "SP"
     cover_work: str = ""
     cover_client: str = ""
     cover_address: str = ""
     cover_model_mode: str = "analytic"
     cover_direction: str = "ISO-SE"
     cover_identity_path: str = ""
+    cover_revision: str = ""
+    cover_date: str = ""
+    object_purpose: str = "verification"
+    object_show_location: bool = True
+    object_show_dimensions: bool = True
+    object_show_software: bool = True
+    object_exclusions: str = ""
+    object_custom_text: str | None = None
+    description_text: str = ""
+    description_custom_text: str | None = None
+    geometry_model_mode: str = "analytic"
+    geometry_views: tuple[str, ...] = DEFAULT_GEOMETRY_VIEWS
+    geometry_scene_views: dict[str, dict] = field(default_factory=dict)
+    geometry_annexes: dict[str, bool] = field(default_factory=dict)
     revision: str = "0"
     issue_date: date = field(default_factory=date.today)
     model_file: str = ""
     deformed_combinations: tuple[str, ...] | None = None
     deformation_scale: float | None = None
-    standards: tuple[str, ...] = DEFAULT_STANDARDS
+    standards: tuple[str, ...] | None = None
+    references_overrides: dict[str, bool] = field(default_factory=dict)
+    references_custom_text: str | None = None
 
 
 @dataclass
@@ -205,21 +223,22 @@ class StructureReportBuilder:
         parts.append("\\tableofcontents\n\\newpage\n")
         parts.append(self._object_section())
         parts.append(self._description_section())
-        parts.append(self._standards_section())
-        parts.append(self._materials_section())
-        parts.append(self._actions_section())
-        parts.append(self._criteria_section())
-        parts.append(self._ultimate_section())
-        parts.append(self._service_section())
-        notify("Gerando deformadas")
-        parts.append(self._deformed_section(figure_folder))
         notify("Gerando geometria")
         parts.append(self._geometry_section(figure_folder))
+        parts.append(self._standards_section())
+        parts.append(self._materials_section())
+        parts.append(self._criteria_section())
+        parts.append(self._actions_section())
+        notify("Gerando resultados")
+        parts.append(self._deformed_section(figure_folder))
+        parts.append(self._ultimate_section())
+        parts.append(self._service_section())
         parts.append(self._quantities_section())
         parts.append(self._conclusions_section())
+        parts.append(self._annexes_section())
         parts.append(r"\end{document}")
         tex_path = folder / "laudo.tex"
-        tex_path.write_text("\n".join(parts) + "\n", encoding="utf-8")
+        tex_path.write_text(paginate_longtables("\n".join(parts) + "\n"), encoding="utf-8")
         return tex_path
 
     def _subject(self) -> str:
@@ -227,17 +246,19 @@ class StructureReportBuilder:
 
     def _preamble(self) -> str:
         options = self.options
-        software = f"Open Structural Analysis {self.version}".strip()
-        model_file = (
-            f" -- arquivo \\texttt{{{tex_escape(Path(options.model_file).name)}}}" if options.model_file else ""
-        )
         return preamble(DocumentStyle(
-            header_left=f"Laudo estrutural – {self._subject()}",
-            footer_left=f"Modelo: {tex_escape(software)}{model_file}",
-            footer_right=f"Emissão: {options.issue_date:%d/%m/%Y} – Rev. {options.revision}",
+            header_left=f"{options.title} — {options.cover_work or self._subject()}",
+            footer_left=tex_escape(options.cover_work or self._subject()),
+            footer_right=self._revision_text(),
             pdf_title=options.title,
             pdf_author=options.author,
         ))
+
+    def _revision_text(self) -> str:
+        revision = self.options.cover_revision.strip()
+        if revision in ("0", "Emissão inicial"):
+            return "Emissão inicial"
+        return f"Revisão: {revision}" if revision else ""
 
     def _title_page(self, figure_folder: Path) -> str:
         options = self.options
@@ -290,12 +311,16 @@ class StructureReportBuilder:
         rows = [
             ("Endereço:", options.cover_address),
             ("Cliente:", options.cover_client),
-            ("Responsável:", options.author),
-            ("CREA:", options.crea),
         ]
         table = "\n".join(f"{tex_escape(label)} & {tex_escape(value)}\\\\" for label, value in rows)
+        table += (
+            f"\nResponsável: & {tex_escape(options.author)}"
+            f"\\qquad CREA-{tex_escape(options.crea_state or 'SP')}: {tex_escape(options.crea)}\\\\"
+        )
         cover_work = options.cover_work or options.subject or self._subject()
         location = f"{{\\Large {tex_escape(cover_work)}\\par}}\n"
+        if self._revision_text():
+            location += f"{{\\large {tex_escape(self._revision_text())}\\par}}\n"
         return (
             "\\begin{titlepage}\n\\centering\n"
             f"{identity}"
@@ -308,72 +333,120 @@ class StructureReportBuilder:
         )
 
     def _object_section(self) -> str:
-        extent = np.ptp(self._coordinates(), axis=0) if len(self._coordinates()) else np.zeros(3)
-        plan = f", com planta aproximada de ${_math_number(extent[0])} \\times {_math_number(extent[1])}$\\,m" if (
-            extent[0] > 0 and extent[1] > 0
-        ) else ""
-        location = f", em {tex_escape(self.options.location)}" if self.options.location else ""
-        return (
-            "\\section{Objeto}\n"
-            f"Este laudo apresenta a verificação estrutural de \\textbf{{{tex_escape(self._subject())}}}{plan}{location}. "
-            "A estrutura foi modelada e calculada no Open Structural Analysis "
-            f"{tex_escape(self.version)} (análise com PyNite). O laudo reúne as premissas de cálculo, "
-            "as ações consideradas, o resumo das verificações de estado-limite último (ELU) e de serviço (ELS), "
-            "as deformadas obtidas no modelo e o quantitativo de material por perfil.\n"
+        options = self.options
+        if options.object_custom_text is not None:
+            return "\\section{Objeto}\n" + tex_escape(options.object_custom_text) + "\n"
+        paragraphs = object_paragraphs(
+            work=options.cover_work or options.subject or "Estrutura", address=options.cover_address or options.location,
+            model=self.model, version=self.version, purpose=options.object_purpose,
+            show_location=options.object_show_location, show_dimensions=options.object_show_dimensions,
+            show_software=options.object_show_software, exclusions=options.object_exclusions,
         )
+        return "\\section{Objeto}\n" + "\n\n".join(tex_escape(text) for text in paragraphs) + "\n"
 
     def _description_section(self) -> str:
-        model = self.model
-        coordinates = self._coordinates()
-        items = []
-        if len(coordinates):
-            low, high = coordinates.min(axis=0), coordinates.max(axis=0)
-            items.append(
-                "Dimensões envolventes do modelo: "
-                f"$X$ de {unit(low[0], 'm')} a {unit(high[0], 'm')}, "
-                f"$Y$ de {unit(low[1], 'm')} a {unit(high[1], 'm')} e "
-                f"$Z$ de {unit(low[2], 'm')} a {unit(high[2], 'm')}."
-            )
-        supports = sum(1 for node in model.nodes.values() if any(node.supports))
-        plates = len(getattr(model, "plates", {}))
-        counts = f"{len(model.nodes)} nós, {len(model.bars)} barras"
-        counts += f", {plates} placas" if plates else ""
-        items.append(f"Modelo de barras com {counts} e {supports} nós com restrições de apoio.")
-        for (family, profile), bars in self._profiles().items():
-            items.append(
-                f"{tex_escape(family)} {tex_escape(profile)}: {len(bars)} barra{'s' if len(bars) != 1 else ''} "
-                f"({unit(sum(self._bar_length(bar) for bar in bars), 'm')})."
-            )
-        body = "\n".join(f"  \\item {item}" for item in items)
-        return f"\\section{{Descrição da estrutura}}\n\\begin{{itemize}}\n{body}\n\\end{{itemize}}\n"
+        text = self.options.description_custom_text
+        if text is None:
+            text = description_text(self.model, self.options.description_text)
+        parts = [r"\section{Descrição da estrutura}"]
+        headings = {*DESCRIPTION_CATEGORIES, *PLATE_CATEGORIES}
+        in_list = False
+        for line in text.splitlines():
+            if line.startswith("• "):
+                if not in_list:
+                    parts.append(r"\begin{itemize}")
+                    in_list = True
+                parts.append(r"\item " + tex_escape(line[2:]))
+                continue
+            if in_list:
+                parts.append(r"\end{itemize}")
+                in_list = False
+            if line in headings:
+                parts.append(r"\subsection{" + tex_escape(line) + "}")
+            else:
+                parts.append(tex_escape(line))
+        if in_list:
+            parts.append(r"\end{itemize}")
+        return "\n".join(parts) + "\n"
 
     def _standards_section(self) -> str:
-        body = "\n".join(f"  \\item {tex_escape(item)}" for item in self.options.standards)
-        return f"\\section{{Normas e referências}}\n\\begin{{itemize}}\n{body}\n\\end{{itemize}}\n"
+        from .memorial_references import references_text
+
+        text = self.options.references_custom_text
+        if text is None:
+            text = ("\n\n".join(f"• {item}" for item in self.options.standards)
+                    if self.options.standards is not None
+                    else references_text(self.model, self.options.references_overrides))
+        parts = [r"\section{Referências}"]
+        in_list = False
+        for line in text.splitlines():
+            if line.startswith("• "):
+                if not in_list:
+                    parts.append(r"\begin{itemize}")
+                    in_list = True
+                parts.append(r"\item " + tex_escape(line[2:]))
+            elif line.strip() or not in_list:
+                if in_list:
+                    parts.append(r"\end{itemize}")
+                    in_list = False
+                parts.append(tex_escape(line))
+        if in_list:
+            parts.append(r"\end{itemize}")
+        return "\n".join(parts) + "\n"
 
     def _materials_section(self) -> str:
         used = sorted({bar.material for bar in self.model.bars.values()} | {
             plate.material for plate in getattr(self.model, "plates", {}).values()
         })
-        rows = []
+        groups = {kind: [] for kind in ("Aço", "Concreto", "Madeira", "Outros materiais")}
         for name in used:
             values = self.model.materials.get(name, ())
-            if len(values) < 6:
+            if len(values) < 4:
                 continue
-            rows.append(
-                f"{tex_escape(name)} & {tex_escape(self.model.material_types.get(name, ''))} & "
-                f"{number(values[0] / 1e6, 1)} & {number(values[4] / 1e3, 0)} & {number(values[5] / 1e3, 0)} & "
-                f"{number(values[3], 2)}\\\\"
-            )
-        if not rows:
-            return "\\section{Materiais}\nNenhum material atribuído às barras do modelo.\n"
-        return (
-            "\\section{Materiais}\n"
-            "\\begin{table}[H]\\centering\\small\n\\caption{Propriedades dos materiais adotadas no modelo}\n"
-            "\\begin{tabular}{llrrrr}\n\\toprule\n"
-            "Material & Tipo & $E$ (GPa) & $f_y$ (MPa) & $f_u$ (MPa) & $\\gamma$ (kN/m$^3$)\\\\\n\\midrule\n"
-            + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n\\end{table}\n"
+            kind = self.model.material_types.get(name, "")
+            groups[kind if kind in groups else "Outros materiais"].append((name, values))
+        parts = [r"\section{Materiais}"]
+        if not any(groups.values()):
+            return parts[0] + "\nNenhum material com propriedades cadastrado nos elementos do modelo.\n"
+        parts.append(
+            "As tabelas a seguir apresentam as propriedades dos materiais atribuídos aos elementos "
+            "estruturais, com os valores adotados no modelo para a análise e as verificações aplicáveis."
         )
+        for kind, materials in groups.items():
+            if not materials:
+                continue
+            headers = ["Material", "$E$ (GPa)", "$G$ (GPa)"]
+            if kind != "Madeira":
+                headers.append(r"$\nu$")
+            if kind == "Aço":
+                headers.extend(["$f_y$ (MPa)", "$f_u$ (MPa)"])
+            headers.append(r"$\gamma$ (kN/m$^3$)")
+            if kind == "Concreto":
+                headers[1] = "$E_{cs}$ (GPa)"
+            elif kind == "Madeira":
+                headers[1] = "$E_{0,m}$ (GPa)"
+            rows = []
+            for name, values in materials:
+                cells = [tex_escape(name), number(values[0] / 1e6, 2), number(values[1] / 1e6, 2)]
+                if kind != "Madeira":
+                    cells.append(number(values[2], 2))
+                if kind == "Aço":
+                    cells.extend(number(values[index] / 1e3, 1) if len(values) > index else "--"
+                                 for index in (4, 5))
+                cells.append(number(values[3], 2))
+                rows.append(" & ".join(cells) + r"\\")
+            caption = {"Aço": "Propriedades dos aços", "Concreto": "Propriedades dos concretos",
+                       "Madeira": "Propriedades das madeiras"}.get(kind, "Propriedades dos demais materiais")
+            columns = r"@{}>{\raggedright\arraybackslash}p{0.28\textwidth}" + "r" * (len(headers) - 1) + "@{}"
+            header = " & ".join(headers) + r"\\"
+            parts.append(
+                "{\\small\\setlength{\\tabcolsep}{4pt}\n"
+                f"\\begin{{longtable}}{{{columns}}}\n"
+                f"\\caption{{{caption}}}\\\\\n\\toprule\n{header}\n\\midrule\n\\endfirsthead\n"
+                f"\\toprule\n{header}\n\\midrule\n\\endhead\n\\bottomrule\n\\endfoot\n"
+                + "\n".join(rows) + "\n\\end{longtable}\n}"
+            )
+        return "\n\n".join(parts) + "\n"
 
     def _actions_section(self) -> str:
         from osa.services.action_service import ActionService
@@ -389,7 +462,12 @@ class StructureReportBuilder:
             f"{counts.get(item.name, 0) + counts.get(item.abbreviation, 0)}\\\\"
             for item in definitions
         ]
-        parts = ["\\section{Ações}", "\\subsection{Ações consideradas}"]
+        parts = [
+            "\\section{Ações e combinações}",
+            "As ações e combinações apresentadas correspondem ao grupo de ações selecionado no modelo. "
+            "Sua composição define os cenários de carregamento utilizados na avaliação da resposta estrutural.",
+            "\\subsection{Ações consideradas}",
+        ]
         if rows:
             parts.append(
                 "\\begin{table}[H]\\centering\\small\n"
@@ -400,12 +478,13 @@ class StructureReportBuilder:
         else:
             parts.append("Nenhuma ação cadastrada no modelo.")
         parts.append("\\subsection{Combinações}")
-        combinations = list(model.load_combinations.values())
+        combinations = [item for item in model.load_combinations.values()
+                        if group is not None and item.action_group in (None, group.name)]
         if not combinations:
-            parts.append("Nenhuma combinação de ações cadastrada.")
+            parts.append("Nenhuma combinação cadastrada para o grupo de ações selecionado.")
             return "\n".join(parts) + "\n"
         parts.append(
-            "Combinações últimas normais e de serviço (NBR 8681 / NBR 8800), com os fatores "
+            "As expressões das combinações são apresentadas com os fatores "
             "$\\gamma$, $\\psi_0$ e $\\psi_1$/$\\psi_2$ já multiplicados:\n"
             "\\[F_d = \\sum \\gamma_{g} F_{G,k} + \\gamma_{q1} F_{Q1,k} + \\sum \\gamma_{qj}\\, \\psi_{0j} F_{Qj,k}\\]"
         )
@@ -423,24 +502,25 @@ class StructureReportBuilder:
         return "\n".join(parts) + "\n"
 
     def _criteria_section(self) -> str:
-        items = [
-            (
-                "Análise elástica linear de primeira ordem pelo método dos deslocamentos (PyNite), "
-                "com barras de pórtico espacial (6 graus de liberdade por nó)."
-            ),
-            (
-                "Verificação das barras de aço segundo a ABNT NBR 8800:2024 (tração, compressão, flexão, "
-                "cortante e esforços combinados), com os comprimentos de flambagem definidos no modelo."
-            ),
-            "Deslocamentos obtidos diretamente das combinações de serviço do modelo.",
-        ]
-        released = sum(1 for bar in self.model.bars.values() if any(bar.releases))
-        if released:
-            items.append(f"{released} barras com liberações de extremidade (articulações) definidas no modelo.")
+        elements = []
+        if self.model.bars:
+            elements.append("barras de pórtico espacial")
         if getattr(self.model, "plates", {}):
-            items.append("Placas discretizadas em elementos de casca quadrilaterais.")
-        body = "\n".join(f"  \\item {item}" for item in items)
-        return f"\\section{{Modelo e critérios de cálculo}}\n\\begin{{itemize}}\n{body}\n\\end{{itemize}}\n"
+            elements.append("placas discretizadas em elementos de casca quadrilaterais")
+        discretization = (" A discretização compreende " + " e ".join(elements) + ".") if elements else ""
+        paragraphs = [
+            "A análise estrutural é realizada no PyNite pelo método dos elementos finitos, "
+            "em regime elástico de primeira ordem." + discretization +
+            " A resposta do conjunto é obtida a partir das propriedades dos materiais e das seções, "
+            "das condições de apoio e das vinculações definidas no modelo, incluindo as liberações "
+            "e as rigidezes de ligação atribuídas aos elementos.",
+            "As verificações apresentadas avaliam a resistência e a estabilidade conforme os critérios "
+            "das normas brasileiras aplicáveis, considerando os esforços das combinações de estado-limite "
+            "último e os comprimentos de cálculo adotados. A avaliação em estado-limite de serviço "
+            "considera os deslocamentos obtidos nas respectivas combinações e os limites definidos "
+            "para os elementos estruturais.",
+        ]
+        return "\\section{Modelo e critérios de cálculo}\n" + "\n\n".join(paragraphs) + "\n"
 
     def _ultimate_rows(self):
         from osa.verification.elements import verification_elements
@@ -466,7 +546,7 @@ class StructureReportBuilder:
         return by_profile, elements
 
     def _ultimate_section(self) -> str:
-        parts = ["\\section{Verificação no estado-limite último (ELU)}"]
+        parts = ["\\section{Estado-limite último — ELU}"]
         by_profile, elements = self._ultimate_rows()
         if not elements:
             parts.append(
@@ -539,7 +619,7 @@ class StructureReportBuilder:
 
     def _service_section(self) -> str:
         parts = [
-            "\\section{Verificação no estado-limite de serviço (ELS)}",
+            "\\section{Estado-limite de serviço — ELS}",
             "\\subsection{Critérios}\\label{sec:els-criterios}",
             (
                 "Limites usuais da ABNT NBR 8800 (Anexo C, Tabela C.1), a comparar com os deslocamentos abaixo:\n"
@@ -586,7 +666,7 @@ class StructureReportBuilder:
         return "\n".join(parts) + "\n"
 
     def _deformed_section(self, figure_folder: Path) -> str:
-        parts = ["\\section{Deformadas}"]
+        parts = ["\\section{Resultados}"]
         names = self.deformed_combinations()
         if not names:
             parts.append("A análise ainda não foi processada; não há deformadas para apresentar.")
@@ -621,19 +701,103 @@ class StructureReportBuilder:
         return "\n".join(parts) + "\n"
 
     def _geometry_section(self, figure_folder: Path) -> str:
-        if not self.model.bars and not getattr(self.model, "plates", {}):
+        if not self.model.nodes and not self.model.bars and not getattr(self.model, "plates", {}):
             return ""
-        iso = figure_folder / "geometria_3d.pdf"
-        top = figure_folder / "geometria_planta.pdf"
-        figures.render_model_view(self.model, iso, view=figures.VIEWS["iso_se"])
-        figures.render_model_view(self.model, top, view=figures.VIEWS["top"], max_height_cm=9.5)
-        return (
-            "\\section{Geometria}\n"
-            "\\begin{figure}[H]\\centering\n\\includegraphics[width=\\textwidth]{fig/geometria_3d.pdf}\n"
-            "\\caption{Vista tridimensional do modelo de cálculo}\n\\end{figure}\n"
-            "\\begin{figure}[H]\\centering\n\\includegraphics[width=\\textwidth]{fig/geometria_planta.pdf}\n"
-            "\\caption{Planta (vista superior) do modelo de cálculo}\n\\end{figure}\n"
-        )
+        parts = ["\\section{Geometria}"]
+        names = ["Completo", *(name for name in self.model.scene_views if name != "Completo")]
+        names = [
+            name for name in names if self.options.geometry_scene_views.get(name, {}).get("enabled", True)
+        ]
+        if not names:
+            return ""
+        included_modes = set()
+        includes_partial = False
+        for index, name in enumerate(names):
+            settings = self.options.geometry_scene_views.get(name, {})
+            model_mode = settings.get("model_mode", self.options.geometry_model_mode)
+            selected_views = settings.get("views", self.options.geometry_views)
+            hidden = self.model.scene_views.get(name, ())
+            hidden_rigid = self.model.scene_view_hidden_rigid_bars.get(name, ())
+            hidden_plates = self.model.scene_view_hidden_plates.get(name, ())
+            model = copy(self.model)
+            model.bars = {key: value for key, value in self.model.bars.items() if key not in hidden}
+            model.rigid_bars = {
+                key: value for key, value in self.model.rigid_bars.items() if key not in hidden_rigid
+            }
+            model.plates = {
+                key: value for key, value in self.model.plates.items() if key not in hidden_plates
+            }
+            node_names = visible_node_names(self.model, hidden, hidden_rigid, hidden_plates)
+            model.nodes = {key: value for key, value in self.model.nodes.items() if key in node_names}
+            if len(self.model.scene_views) > 1:
+                parts.append(f"\\subsection{{{tex_escape(name)}}}")
+            if not model.bars and not model.plates:
+                parts.append("Esta vista não possui barras ou placas visíveis.")
+                continue
+            prefix = "geometria" if index == 0 else f"geometria_{index + 1:02d}"
+            view_figures = []
+            for key, label, view, direction in GEOMETRY_VIEWS:
+                if key not in selected_views:
+                    continue
+                direction_mode = settings.get("direction_modes", {}).get(key, model_mode)
+                modes = ("analytic", "executive") if direction_mode == "both" else (direction_mode,)
+                suffix = {"isometric": "3d", "top": "planta"}.get(key, key)
+                for mode in modes:
+                    included_modes.add(mode)
+                    includes_partial = includes_partial or bool(hidden or hidden_rigid or hidden_plates)
+                    executive = mode == "executive"
+                    stem = f"{prefix}_{suffix}" + ("_executivo" if executive else "")
+                    path = figure_folder / f"{stem}.pdf"
+                    image = None
+                    if executive:
+                        image = figure_folder / f"{stem}.png"
+                        figures.render_executive_model_image(model, direction, image)
+                    figures.render_model_view(
+                        model, path, view=figures.VIEWS[view],
+                        max_height_cm=9.5,
+                        model_mode=mode, cover_rendering=True, show_global_axes=False, cover_model_image=image,
+                    )
+                    caption = f"Vista {label.lower()} do modelo {'executivo' if executive else 'analítico'}"
+                    view_figures.append(
+                        "\\begin{figure}[H]\\centering\n"
+                        f"\\includegraphics[width=\\textwidth,height=0.38\\textheight,keepaspectratio]"
+                        f"{{fig/{path.name}}}\n"
+                        f"\\caption{{{caption}}}\n\\end{{figure}}"
+                    )
+            for start in range(0, len(view_figures), 2):
+                parts.append(
+                    "\\par\\noindent\\begin{minipage}{\\textwidth}\n"
+                    + "\n".join(view_figures[start:start + 2])
+                    + "\n\\end{minipage}\\par"
+                )
+        if included_modes:
+            introduction = (
+                "As vistas a seguir apresentam a configuração geométrica da estrutura e a disposição dos "
+                "elementos representados no modelo. "
+            )
+            if included_modes == {"analytic", "executive"}:
+                introduction += (
+                    "As representações analíticas evidenciam a idealização utilizada na análise estrutural, "
+                    "enquanto as representações executivas apresentam a geometria física dos elementos modelados."
+                )
+            elif "executive" in included_modes:
+                introduction += (
+                    "As representações executivas apresentam a geometria física dos elementos modelados."
+                )
+            else:
+                introduction += (
+                    "As representações analíticas evidenciam a idealização utilizada na análise estrutural."
+                )
+            if includes_partial:
+                introduction += " As vistas parciais incluídas destacam conjuntos específicos da estrutura."
+            parts.insert(1, tex_escape(introduction) + "\n")
+        return "\n".join(parts) + "\n"
+
+    def _annexes_section(self) -> str:
+        tables = geometry_annexes(self.model, self.options.geometry_annexes)
+        if not tables:
+            return ""
+        return "\\clearpage\n\\appendix\n\\section{Anexos}\n" + tables
 
     def _quantities_section(self) -> str:
         by_material: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))

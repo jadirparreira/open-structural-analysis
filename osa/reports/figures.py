@@ -66,6 +66,11 @@ VIEWS = {
     "top": View(-90.0, 90.0),
     "front": View(-90.0, 0.0),
     "side": View(0.0, 0.0),
+    "bottom": View(90.0, -90.0),
+    "east": View(0.0, 0.0),
+    "west": View(180.0, 0.0),
+    "north": View(90.0, 0.0),
+    "south": View(-90.0, 0.0),
 }
 
 
@@ -468,6 +473,12 @@ def render_executive_model_image(
         "ISO-NE": (1.0, 1.0, 1.0),
         "ISO-NW": (-1.0, 1.0, 1.0),
         "ISO-SW": (-1.0, -1.0, 1.0),
+        "TOP": (0.0, 0.0, 1.0),
+        "BOTTOM": (0.0, 0.0, -1.0),
+        "EAST": (1.0, 0.0, 0.0),
+        "WEST": (-1.0, 0.0, 0.0),
+        "NORTH": (0.0, 1.0, 0.0),
+        "SOUTH": (0.0, -1.0, 0.0),
     }
     direction = str(direction) if str(direction) in directions else "ISO-SE"
     target = Path(destination)
@@ -562,7 +573,7 @@ def render_executive_model_image(
     plotter.camera_position = (
         center + camera_direction * span * 4.0,
         center,
-        (0.0, 0.0, 1.0),
+        (0.0, 1.0, 0.0) if abs(camera_direction[2]) > 0.99 else (0.0, 0.0, 1.0),
     )
     plotter.camera.parallel_projection = True
     plotter.camera.parallel_scale = span * 0.50

@@ -41,6 +41,184 @@ def test_text_and_numbers_follow_latex_and_brazilian_conventions():
     assert latex.unit(None, "mm") == "--"
 
 
+def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_mezanino, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from osa.persistence.project_repository import ProjectRepository
+    from osa.reports.structure_report import ReportExport
+    from osa.ui import structure_report_preview
+    from osa.ui.dialogs import MemorialSettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    scene_model = StructuralModel()
+    scene_model.add_scene_view("Pavimento 1")
+    dialog = MemorialSettingsDialog({}, {}, model=scene_model)
+    controls = dialog.geometry_scene_controls["Completo"]
+    assert all(selector.currentData() == "analytic" for selector in controls["modes"].values())
+    assert [key for key, check in controls["views"].items() if check.isChecked()] == ["isometric", "top"]
+    for key, mode in (("bottom", "executive"), ("east", "both")):
+        selector = controls["modes"][key]
+        selector.setCurrentIndex(selector.findData(mode))
+    for key, check in controls["views"].items():
+        check.setChecked(key in ("bottom", "east", "north"))
+    floor = dialog.geometry_scene_controls["Pavimento 1"]
+    floor["modes"]["top"].setCurrentIndex(floor["modes"]["top"].findData("both"))
+    floor["views"]["isometric"].setChecked(False)
+    assert not floor["modes"]["isometric"].isEnabled()
+    assert floor["modes"]["top"].isEnabled()
+    dialog._save()
+    model = StructuralModel()
+    model.detailing_data = {"memorial_cover_settings": dialog.result_cover_settings}
+    path = tmp_path / "geometria.osa"
+    repository = ProjectRepository()
+    repository.save(model, path)
+    restored = StructuralModel()
+    repository.load(restored, path)
+    settings = restored.detailing_data["memorial_cover_settings"]
+    reopened = MemorialSettingsDialog({}, settings, model=scene_model)
+    controls = reopened.geometry_scene_controls["Completo"]
+    assert controls["modes"]["bottom"].currentData() == "executive"
+    assert controls["modes"]["east"].currentData() == "both"
+    assert controls["modes"]["north"].currentData() == "analytic"
+    assert [key for key, check in controls["views"].items() if check.isChecked()] == [
+        "bottom", "east", "north",
+    ]
+    floor = reopened.geometry_scene_controls["Pavimento 1"]
+    assert floor["modes"]["top"].currentData() == "both"
+    assert [key for key, check in floor["views"].items() if check.isChecked()] == ["top"]
+    floor["enabled"].setChecked(False)
+    assert all(not selector.isEnabled() for selector in floor["modes"].values())
+    assert not floor["views"]["top"].isEnabled()
+    captured = []
+
+    def export(model, destination, options, **kwargs):
+        captured.append(options)
+        return ReportExport(tex_path=tmp_path / "geometria.tex", pdf_path=destination)
+
+    monkeypatch.setattr(structure_report_preview, "export_structure_report", export)
+    worker = structure_report_preview.StructureReportPreviewWorker(analyzed_mezanino, cover_settings=settings)
+    worker.run()
+    assert captured[0].geometry_scene_views == settings["geometry_scene_views"]
+    assert captured[0].geometry_scene_views["Completo"]["direction_modes"]["bottom"] == "executive"
+    assert captured[0].geometry_scene_views["Completo"]["direction_modes"]["east"] == "both"
+    assert captured[0].geometry_scene_views["Pavimento 1"]["views"] == ["top"]
+    worker._temporary_directory.cleanup()
+    for check in controls["views"].values():
+        check.setChecked(False)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args: warnings.append(True))
+    reopened._save()
+    assert warnings and reopened.result_cover_settings is None
+    legacy = MemorialSettingsDialog({}, {
+        "geometry_model_mode": "both", "geometry_views": ["bottom"],
+    }, model=scene_model)
+    for controls in legacy.geometry_scene_controls.values():
+        assert all(selector.currentData() == "both" for selector in controls["modes"].values())
+        assert [key for key, check in controls["views"].items() if check.isChecked()] == ["bottom"]
+    legacy.close()
+    legacy = MemorialSettingsDialog({}, {"geometry_scene_views": {
+        "Completo": {"model_mode": "executive", "views": ["top", "bottom"]},
+    }}, model=scene_model)
+    assert all(selector.currentData() == "executive"
+               for selector in legacy.geometry_scene_controls["Completo"]["modes"].values())
+    legacy.close()
+    dialog.close()
+    reopened.close()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("purpose, opening", [
+    ("verification", "a análise e a verificação estrutural"),
+    ("design", "a análise e o dimensionamento estrutural"),
+    ("assessment", "a avaliação da estrutura existente"),
+])
+def test_automatic_object_parameters_control_the_text(analyzed_mezanino, purpose, opening):
+    options = ReportOptions(
+        cover_work="Mezanino & Cliente", cover_address="Rua A, 50", object_purpose=purpose,
+    )
+    builder = StructureReportBuilder(analyzed_mezanino, options)
+    builder.version = "2026.6.dev0"
+    tex = builder._object_section()
+    assert opening in tex and r"Mezanino \& Cliente" in tex
+    assert "Rua A, 50" in tex and "dimensões aproximadas em planta" in tex
+    assert "Open Structural Analysis 2026.6." in tex
+    assert "dev0" not in tex and "PyNite" not in tex and "quantitativo" not in tex
+    assert r"\textbf" not in tex and "Não integram o escopo" not in tex
+    options.object_show_location = False
+    options.object_show_dimensions = False
+    options.object_show_software = False
+    options.object_exclusions = "Fundações e ligações."
+    tex = builder._object_section()
+    assert "Rua A, 50" not in tex and "dimensões aproximadas" not in tex
+    assert "Open Structural Analysis" not in tex
+    assert "Não integram o escopo: Fundações e ligações." in tex
+
+
+@pytest.mark.parametrize("custom_text", [None, "Objeto personalizado: Aço & Cia.\n\nEscopo revisto.", ""])
+def test_object_settings_preview_persistence_and_export(analyzed_mezanino, tmp_path, monkeypatch, custom_text):
+    from PySide6.QtWidgets import QApplication
+
+    from osa.persistence.project_repository import ProjectRepository
+    from osa.reports.structure_report import ReportExport
+    from osa.ui import structure_report_preview
+    from osa.ui.dialogs import MemorialSettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = MemorialSettingsDialog(
+        {"work": "Mezanino Barreira", "address": "Rua A, 50"}, {}, model=analyzed_mezanino,
+    )
+    assert "Rua A, 50" in dialog.object_preview.toPlainText()
+    dialog.object_checks["object_show_location"].setChecked(False)
+    assert "Rua A, 50" not in dialog.object_preview.toPlainText()
+    dialog.object_purpose_selector.setCurrentIndex(dialog.object_purpose_selector.findData("design"))
+    dialog.object_exclusions_edit.setPlainText("Fundações.")
+    assert "dimensionamento" in dialog.object_preview.toPlainText()
+    assert "Não integram o escopo: Fundações." in dialog.object_preview.toPlainText()
+    assert not dialog.object_preview.isReadOnly()
+    assert not dialog.object_restore_button.isEnabled()
+    if custom_text is not None:
+        dialog.object_preview.setPlainText(custom_text)
+        assert dialog.object_restore_button.isEnabled()
+        dialog.object_checks["object_show_dimensions"].setChecked(False)
+        assert dialog.object_preview.toPlainText() == custom_text
+    dialog._save()
+    model = StructuralModel()
+    model.detailing_data = {"memorial_cover_settings": dialog.result_cover_settings}
+    path = tmp_path / "objeto.osa"
+    repository = ProjectRepository()
+    repository.save(model, path)
+    restored = StructuralModel()
+    repository.load(restored, path)
+    settings = restored.detailing_data["memorial_cover_settings"]
+    reopened = MemorialSettingsDialog(dialog.result_project_settings, settings, model=analyzed_mezanino)
+    assert reopened.object_preview.toPlainText() == dialog.object_preview.toPlainText()
+    captured = []
+
+    def export(model, destination, options, **kwargs):
+        captured.append(StructureReportBuilder(model, options)._object_section())
+        return ReportExport(tex_path=tmp_path / "objeto.tex", pdf_path=destination)
+
+    monkeypatch.setattr(structure_report_preview, "export_structure_report", export)
+    worker = structure_report_preview.StructureReportPreviewWorker(
+        analyzed_mezanino, cover_settings={**settings, "work": "Mezanino Barreira", "address": "Rua A, 50"},
+    )
+    worker.run()
+    assert captured == ["\\section{Objeto}\n" + latex.tex_escape(dialog.object_preview.toPlainText()) + "\n"]
+    worker._temporary_directory.cleanup()
+    if custom_text is not None:
+        assert reopened.object_restore_button.isEnabled()
+        reopened.object_restore_button.click()
+        assert "O presente memorial de cálculo" in reopened.object_preview.toPlainText()
+        assert "dimensões aproximadas" not in reopened.object_preview.toPlainText()
+        assert not reopened.object_restore_button.isEnabled()
+        reopened.object_checks["object_show_dimensions"].setChecked(True)
+        assert "dimensões aproximadas" in reopened.object_preview.toPlainText()
+        reopened._save()
+        assert reopened.result_cover_settings["object_custom_text"] is None
+    dialog.close()
+    reopened.close()
+    app.processEvents()
+
+
 def test_engine_falls_back_to_bundled_tectonic(monkeypatch, tmp_path):
     monkeypatch.delenv("OSA_LATEX_ENGINE", raising=False)
     monkeypatch.setattr(latex.shutil, "which", lambda _name: None)
@@ -51,6 +229,76 @@ def test_engine_falls_back_to_bundled_tectonic(monkeypatch, tmp_path):
     assert latex.engine_name(latex.find_latex_engine()) == "tectonic"
 
 
+@pytest.mark.parametrize("custom_text", [None, "Descrição revista: Aço & Madeira.\n\nSegundo parágrafo.", ""])
+def test_description_settings_are_saved_and_precede_the_analytical_summary(
+    analyzed_mezanino, tmp_path, monkeypatch, custom_text,
+):
+    from PySide6.QtWidgets import QApplication
+
+    from osa.persistence.project_repository import ProjectRepository
+    from osa.reports.structure_report import ReportExport
+    from osa.ui import structure_report_preview
+    from osa.ui.dialogs import MemorialSettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    description = "Mezanino apoiado em pilares metálicos.\n\nVigas & contraventamentos."
+    dialog = MemorialSettingsDialog({}, {}, model=analyzed_mezanino)
+    assert dialog.description_edit.toPlainText() == ""
+    dialog.description_edit.setPlainText(description)
+    assert dialog.description_preview.toPlainText().startswith(description)
+    assert dialog.description_restore_button.text() == "Texto original"
+    assert not dialog.description_restore_button.isEnabled()
+    if custom_text is not None:
+        dialog.description_preview.setPlainText(custom_text)
+        assert dialog.description_restore_button.isEnabled()
+        assert dialog.description_restore_button.text() == "Restaurar texto automático"
+        dialog.description_edit.setPlainText(description + " Informação adicional.")
+        assert dialog.description_preview.toPlainText() == custom_text
+    dialog._save()
+    model = StructuralModel()
+    model.detailing_data = {"memorial_cover_settings": dialog.result_cover_settings}
+    repository = ProjectRepository()
+    path = tmp_path / "descricao.osa"
+    repository.save(model, path)
+    restored = StructuralModel()
+    repository.load(restored, path)
+    settings = restored.detailing_data["memorial_cover_settings"]
+    reopened = MemorialSettingsDialog({}, settings, model=analyzed_mezanino)
+    assert reopened.description_edit.toPlainText() == dialog.description_edit.toPlainText()
+    assert reopened.description_preview.toPlainText() == dialog.description_preview.toPlainText()
+    captured = []
+
+    def export(model, destination, options, **kwargs):
+        captured.append(StructureReportBuilder(model, options)._description_section())
+        return ReportExport(tex_path=tmp_path / "descricao.tex", pdf_path=destination)
+
+    monkeypatch.setattr(structure_report_preview, "export_structure_report", export)
+    worker = structure_report_preview.StructureReportPreviewWorker(analyzed_mezanino, cover_settings=settings)
+    worker.run()
+    tex = captured[0]
+    if custom_text is None:
+        assert tex.startswith("\\section{Descrição da estrutura}\n" + latex.tex_escape(description))
+        assert tex.index(description.splitlines()[0]) < tex.index("Os limites envolventes")
+        assert f"{len(analyzed_mezanino.nodes)} nós" in tex
+        assert f"{len(analyzed_mezanino.bars)} barras analíticas e 0 placas" in tex
+        assert tex.index("restrições de apoio") < tex.index("\\begin{itemize}")
+        assert "Um mesmo elemento" not in tex
+        assert "barras analíticas" not in tex[tex.index("\\begin{itemize}"):]
+    else:
+        assert tex.rstrip("\n") == ("\\section{Descrição da estrutura}\n" + latex.tex_escape(custom_text)).rstrip("\n")
+        reopened.description_restore_button.click()
+        assert reopened.description_preview.toPlainText().startswith(reopened.description_edit.toPlainText())
+        assert "Os limites envolventes" in reopened.description_preview.toPlainText()
+        assert reopened.description_restore_button.text() == "Texto original"
+        assert not reopened.description_restore_button.isEnabled()
+        reopened._save()
+        assert reopened.result_cover_settings["description_custom_text"] is None
+    worker._temporary_directory.cleanup()
+    dialog.close()
+    reopened.close()
+    app.processEvents()
+
+
 def test_combination_expression_multiplies_the_three_factor_columns(analyzed_mezanino):
     service = analyzed_mezanino.load_combinations["Combinação 03"]
 
@@ -58,6 +306,79 @@ def test_combination_expression_multiplies_the_three_factor_columns(analyzed_mez
         r"$1{,}00\,\text{PP} + 1{,}00\,\text{AP} + 0{,}60\,\text{AV}$"
     )
     assert default_deformed_combinations(analyzed_mezanino) == ("Combinação 03",)
+
+
+def test_description_groups_analytical_members_by_material_and_section(analyzed_mezanino):
+    from dataclasses import replace
+
+    model = StructuralModel()
+    model.nodes = dict(analyzed_mezanino.nodes)
+    model.material_types = {"C30": "Concreto", "A36": "Aço", "Madeira": "Madeira"}
+    template = next(iter(analyzed_mezanino.bars.values()))
+    members = (
+        ("concreto", "C30", "Retangular", "20 x 40", "Elementos de concreto armado"),
+        ("laminado", "A36", "W Laminado", "W 250", "Perfis de aço laminados"),
+        ("formado", "A36", "U Formado", "U 200", "Perfis de aço formados a frio"),
+        ("tubo", "A36", "Tubular Circular", "Tubo 100", "Tubos de aço"),
+        ("barra", "A36", "Barra Circular", "Barra 20", "Barras de aço"),
+        ("madeira", "Madeira", "Retangular", "20 x 40", "Elementos de madeira"),
+    )
+    for name, material, family, profile, _category in members:
+        model.bars[name] = replace(template, name=name, material=material, section=family, profile=profile)
+    tex = StructureReportBuilder(model)._description_section()
+    headings = [f"\\subsection{{{category}}}" for *_, category in members]
+    assert [tex.index(heading) for heading in headings] == sorted(tex.index(heading) for heading in headings)
+    for index, (_name, _material, family, profile, _category) in enumerate(members):
+        block = tex.split(headings[index], 1)[1].split("\\subsection", 1)[0]
+        label = f"{profile} --- Madeira" if _material == "Madeira" else profile
+        assert f"{label}: 1 barra" in block
+        assert f"{family} {profile}:" not in block
+        assert block.count("\\item") == 1
+    assert "Um mesmo elemento" not in tex
+    model.bars = {"laminado": model.bars["laminado"]}
+    tex = StructureReportBuilder(model)._description_section()
+    assert headings[1] in tex
+    assert all(heading not in tex for index, heading in enumerate(headings) if index != 1)
+
+
+def test_description_groups_plates_by_material_and_thickness_with_true_area():
+    from osa.domain.entities import Plate
+
+    model = StructuralModel()
+    model.material_types = {"C30": "Concreto", "A36": "Aço", "Pinus": "Madeira"}
+    rectangle = ((0., 0., 0.), (2., 0., 0.), (2., 3., 0.), (0., 3., 0.))
+    inclined = ((0., 0., 0.), (3., 0., 0.), (3., 3., 4.), (0., 3., 4.))
+    for name, material, thickness, contour in (
+        ("C1", "C30", 100., rectangle), ("C2", "C30", 100., rectangle),
+        ("C3", "C30", 150., inclined), ("A1", "A36", 8., rectangle),
+        ("M1", "Pinus", 20., rectangle),
+    ):
+        model.plates[name] = Plate(name=name, material=material, thickness_mm=thickness, contour=contour)
+    tex = StructureReportBuilder(model)._description_section()
+    assert "5 placas" in tex
+    for category in ("Placas de concreto", "Placas de aço", "Placas de madeira"):
+        assert f"\\subsection{{{category}}}" in tex
+    assert "C30, R 100,00 mm: 2 placas (área total 12,00 m" in tex
+    assert "C30, R 150,00 mm: 1 placa (área total 15,00 m" in tex
+    assert "A36, R 8,00 mm: 1 placa" in tex
+    assert "Pinus, R 20,00 mm: 1 placa" in tex
+    assert "Outras placas" not in tex
+    model.plates["subdividida"] = Plate(
+        name="subdividida", material="C30", thickness_mm=100.,
+        contour=((4., 0., 4.), (4., 5., 4.), (8., 5., 4.),
+                 (8., 3.333, 4.), (8., 1.667, 4.), (8., 0., 4.)),
+    )
+    original_contour = model.plates["subdividida"].contour
+    tex = StructureReportBuilder(model)._description_section()
+    assert "C30, R 100,00 mm: 3 placas (área total 32,00 m" in tex
+    assert model.plates["subdividida"].contour == original_contour
+    model.plates["triangular"] = Plate(
+        name="triangular", material="C30", thickness_mm=100.,
+        contour=((0., 0., 0.), (2., 0., 0.), (0., 3., 0.)),
+    )
+    tex = StructureReportBuilder(model)._description_section()
+    assert "C30, R 100,00 mm: 4 placas (área total 35,00 m" in tex
+    assert "C30, espessura 100,00 mm" not in tex
 
 
 def test_deformed_shape_is_drawn_from_sampled_member_displacements(analyzed_mezanino, tmp_path):
@@ -82,18 +403,24 @@ def test_structure_report_has_reference_sections_tables_and_generated_figures(an
     tex = StructureReportBuilder(analyzed_mezanino, options).build(tmp_path).read_text(encoding="utf-8")
 
     for heading in (
-        "Objeto", "Descrição da estrutura", "Normas e referências", "Materiais", "Ações", "Combinações",
-        "Verificação no estado-limite último (ELU)", "Verificação no estado-limite de serviço (ELS)",
-        "Deformadas", "Geometria", "Quantitativo de material", "Conclusões e recomendações",
+        "Objeto", "Descrição da estrutura", "Geometria", "Referências", "Materiais",
+        "Modelo e critérios de cálculo", "Ações e combinações", "Combinações", "Resultados",
+        "Estado-limite último — ELU", "Estado-limite de serviço — ELS",
+        "Quantitativo de material", "Conclusões e recomendações",
     ):
         assert f"\\section{{{heading}}}" in tex or f"\\subsection{{{heading}}}" in tex
     assert r"\usepackage{booktabs}" in tex and r"\pageref{LastPage}" in tex and r"\tableofcontents" in tex
     assert r"\NOK" in tex and r"\OK" in tex
     assert "W 310 x 44.5" in tex and "Combinação 03" in tex
-    assert r"arquivo \texttt{mezanino.osa}" in tex
+    assert r"\lfoot{\footnotesize Mezanino metálico}" in tex
+    assert r"arquivo \texttt{mezanino.osa}" not in tex
     for name in ("modelo_capa.pdf", "deformada_01.pdf", "geometria_3d.pdf", "geometria_planta.pdf"):
         assert (tmp_path / "fig" / name).is_file()
         assert f"fig/{name}" in tex
+    assert tex.index("\\section{Conclusões e recomendações}") < tex.index("\\section{Anexos}")
+    assert tex.index("\\section{Anexos}") < tex.index("\\subsection{Lista de nós e coordenadas}")
+    geometry = tex.split("\\section{Geometria}", 1)[1].split("\\section{Referências}", 1)[0]
+    assert "Lista de nós e coordenadas" not in geometry
 
 
 def test_pdf_export_without_latex_keeps_the_tex_project(analyzed_mezanino, tmp_path, monkeypatch):
@@ -114,6 +441,39 @@ def test_structure_report_compiles_to_pdf(analyzed_mezanino, tmp_path):
 
     assert export.error is None, export.error
     assert export.pdf_path.read_bytes().startswith(b"%PDF")
+
+
+@pytest.mark.skipif(latex.find_latex_engine() is None, reason="nenhum compilador LaTeX disponível")
+@pytest.mark.parametrize("preceding_content", [False, True])
+def test_geometry_fits_two_analytical_or_executive_figures_per_page(
+    analyzed_mezanino, tmp_path, preceding_content,
+):
+    from PySide6.QtPdf import QPdfDocument
+    from PySide6.QtWidgets import QApplication
+    from osa.reports.geometry_options import GEOMETRY_ANNEXES
+
+    app = QApplication.instance() or QApplication([])
+    builder = StructureReportBuilder(analyzed_mezanino, ReportOptions(
+        geometry_model_mode="both", geometry_annexes={key: False for key, _label in GEOMETRY_ANNEXES},
+    ))
+    figures_folder = tmp_path / "fig"
+    figures_folder.mkdir()
+    path = tmp_path / "geometria.tex"
+    introduction = "Texto introdutório.\\par\\vspace*{0.45\\textheight}\\par\n" if preceding_content else ""
+    path.write_text(
+        builder._preamble() + "\n\\begin{document}\n"
+        + introduction + builder._geometry_section(figures_folder) + "\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    pdf = latex.compile_latex(path)
+    document = QPdfDocument()
+    assert document.load(str(pdf)) == QPdfDocument.Error.None_
+    texts = [document.getAllText(page).text() for page in range(document.pageCount())]
+    assert [text.count("Figura") for text in texts if "Figura" in text] == [2, 2]
+    assert document.pageCount() == (3 if preceding_content else 2)
+    assert all("As vistas a seguir" in text for text in texts if "Geometria" in text)
+    document.close()
+    app.processEvents()
 
 
 def test_element_memorial_html_becomes_latex_sections_tables_and_equations(tmp_path):

@@ -119,6 +119,7 @@ class ProjectSerializer:
                     "name": name,
                     "hidden_members": sorted(hidden),
                     "hidden_rigid_bars": sorted(model.scene_view_hidden_rigid_bars.get(name, ())),
+                    "hidden_plates": sorted(model.scene_view_hidden_plates.get(name, ())),
                 }
                 for name, hidden in model.scene_views.items()
             ],
@@ -425,13 +426,15 @@ class ProjectSerializer:
                 name = item.get("name")
                 hidden = item.get("hidden_members", ())
                 hidden_rigid_bars = item.get("hidden_rigid_bars", [])
+                hidden_plates = item.get("hidden_plates", [])
                 if (
                     not isinstance(name, str) or not name.strip()
                     or not isinstance(hidden, list) or not isinstance(hidden_rigid_bars, list)
+                    or not isinstance(hidden_plates, list)
                 ):
                     raise ValueError("As vistas da cena são inválidas.")
                 if name == "Completo":
-                    if hidden or hidden_rigid_bars:
+                    if hidden or hidden_rigid_bars or hidden_plates:
                         raise ValueError("A vista Completo não pode ocultar elementos.")
                     continue
                 if name in candidate.scene_views or any(
@@ -439,10 +442,14 @@ class ProjectSerializer:
                 ) or any(
                     not isinstance(rigid, str) or rigid not in candidate.rigid_bars
                     for rigid in hidden_rigid_bars
+                ) or any(
+                    not isinstance(plate, str) or plate not in candidate.plates
+                    for plate in hidden_plates
                 ):
                     raise ValueError("As vistas da cena são inválidas.")
                 candidate.scene_views[name] = set(hidden)
                 candidate.scene_view_hidden_rigid_bars[name] = set(hidden_rigid_bars)
+                candidate.scene_view_hidden_plates[name] = set(hidden_plates)
             active_view = data.get("active_scene_view", "Completo")
             if active_view not in candidate.scene_views:
                 raise ValueError("A vista ativa é inválida.")
@@ -538,6 +545,7 @@ class ProjectSerializer:
         model.analysis_results = candidate.analysis_results
         model.scene_views = candidate.scene_views
         model.scene_view_hidden_rigid_bars = candidate.scene_view_hidden_rigid_bars
+        model.scene_view_hidden_plates = candidate.scene_view_hidden_plates
         model.active_scene_view = candidate.active_scene_view
         model.calculation_properties_revision += 1
         model.view_revision += 1

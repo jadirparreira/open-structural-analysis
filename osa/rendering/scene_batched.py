@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayou
 from pyvistaqt import QtInteractor
 from vtk.util.numpy_support import vtk_to_numpy
 
+from osa.domain.scene_views import visible_node_names
 from osa.model import StructuralModel
 from osa.verification import verification_elements
 
@@ -1398,20 +1399,21 @@ class StructureScene(QWidget):
     def _scene_visible_node_names(
         self, hidden_members: set[str], hidden_rigid_bars: set[str] | None = None,
     ) -> set[str]:
-        hidden_rigid_bars = hidden_rigid_bars or set()
-        connected = set()
-        visible_connected = set()
-        for member in self._model.bars.values():
-            endpoints = (member.start_node, member.end_node)
-            connected.update(endpoints)
-            if member.name not in hidden_members:
-                visible_connected.update(endpoints)
-        for name, rigid in self._model.rigid_bars.items():
-            endpoints = (rigid.start_node, rigid.end_node)
-            connected.update(endpoints)
-            if name not in hidden_rigid_bars:
-                visible_connected.update(endpoints)
-        return set(self._model.nodes).difference(connected).union(visible_connected)
+        hidden_plates = self._model.scene_view_hidden_plates.get(self._model.active_scene_view, ())
+        return visible_node_names(self._model, hidden_members, hidden_rigid_bars or (), hidden_plates)
+
+    def _scene_hidden_plates(self) -> set[str]:
+        return set(self._model.scene_view_hidden_plates.get(self._model.active_scene_view, ())).intersection(
+            self._model.plates
+        )
+
+    def _scene_displayed_plates(self) -> dict:
+        hidden = self._scene_hidden_plates() if self._scene_selection_mode != "reveal" else set()
+        return {name: plate for name, plate in self._model.plates.items() if name not in hidden}
+
+    def _scene_plate_selectable(self, name: str) -> bool:
+        hidden = name in self._model.scene_view_hidden_plates.get(self._model.active_scene_view, ())
+        return hidden if self._scene_selection_mode == "reveal" else not hidden
 
     def _scene_filtered_model(self) -> SimpleNamespace:
         hidden_members = self._scene_hidden_members()
@@ -1429,13 +1431,18 @@ class StructureScene(QWidget):
             name: rigid for name, rigid in self._model.rigid_bars.items()
             if name not in hidden_rigid_bars
         }
+        hidden_plates = self._scene_hidden_plates()
+        plates = {
+            name: plate for name, plate in self._model.plates.items()
+            if name not in hidden_plates
+        }
         actions = {
             name: action for name, action in self._model.actions.items()
-            if action.target in bars or action.target in nodes or action.target in self._model.plates
+            if action.target in bars or action.target in nodes or action.target in plates
         }
         return SimpleNamespace(
             bars=bars, rigid_bars=rigid_bars, nodes=nodes, actions=actions,
-            plates=self._model.plates, materials=self._model.materials,
+            plates=plates, materials=self._model.materials,
             plate_mesh=self._plate_fe_mesh_data,
         )
 
@@ -2056,11 +2063,12 @@ class StructureScene(QWidget):
         )
 
     def _plate_identifier_label_steps(self):
+        plates = self._scene_displayed_plates()
         positions = np.asarray([
-            self._plate_identifier_position(plate) for plate in self._model.plates.values()
+            self._plate_identifier_position(plate) for plate in plates.values()
         ], dtype=float).reshape(-1, 3)
         yield from self._label_overlay.set_group_steps(
-            "plate", positions, tuple(self._model.plates),
+            "plate", positions, tuple(plates),
             visible=self._labels_visibility["plate"],
         )
 
@@ -2184,10 +2192,11 @@ class StructureScene(QWidget):
         except (RuntimeError, ValueError):
             plate_fe_mesh = None
         self._plate_fe_mesh_data = plate_fe_mesh
+        hidden_plates = self._scene_hidden_plates()
         for name, plate in self._model.plates.items():
             mesh, edges = self._plate_meshes(plate)
             actor = self.plotter.add_mesh(
-                mesh, color=plate.color, opacity=1.0 if self._solid_members_visible else 0.7, show_edges=False,
+                mesh, color=plate.color, opacity=0.3 if name in hidden_plates else (1.0 if self._solid_members_visible else 0.7), show_edges=False,
                 reset_camera=False, render=False,
                 name=f"plate:{name}",
             )
@@ -2215,8 +2224,9 @@ class StructureScene(QWidget):
             mapper.SetResolveCoincidentTopologyLineOffsetParameters(0.0, 0.0)
             mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1.0, -1.0)
             self._update_plate_edge_style(name)
-            self._add_plate_local_axes(plate)
-            self._update_plate_connection_symbols(name)
+            if name not in hidden_plates:
+                self._add_plate_local_axes(plate)
+                self._update_plate_connection_symbols(name)
         self._update_plate_antialiasing()
 
     def _update_plate_connection_symbols(self, name: str) -> None:
@@ -2283,6 +2293,7 @@ class StructureScene(QWidget):
         if fe_mesh_actor is not None:
             fe_mesh_actor.SetVisibility(
                 not self._solid_members_visible and name not in self._deformed_plate_names()
+                and (self._scene_selection_mode == "reveal" or name not in self._scene_hidden_plates())
             )
         target = ('plate', name)
         if target in self._selected_elements:
@@ -2731,10 +2742,10 @@ class StructureScene(QWidget):
             fe_actor.GetMapper().SetInputData(fe_mesh)
             fe_actor.GetMapper().Modified()
         positions = np.asarray([
-            self._plate_identifier_position(item) for item in self._model.plates.values()
+            self._plate_identifier_position(item) for item in self._scene_displayed_plates().values()
         ], dtype=float).reshape(-1, 3)
         self._label_overlay.set_group(
-            "plate", positions, tuple(self._model.plates),
+            "plate", positions, tuple(self._scene_displayed_plates()),
             visible=self._labels_visibility["plate"],
         )
         if render:
@@ -2758,7 +2769,7 @@ class StructureScene(QWidget):
                 plate.thickness_mm,
                 plate.edge_positioning,
             )
-            for plate in self._model.plates.values()
+            for plate in self._scene_filtered_model().plates.values()
         )
         return (id(faces), faces.GetPoints().GetMTime(), faces.GetPolys().GetMTime(), plates)
 
@@ -2780,7 +2791,8 @@ class StructureScene(QWidget):
         key = self._plate_intersections_geometry_key()
         if key is None:
             return
-        meshes = [self._plate_meshes(plate)[0] for plate in self._model.plates.values()]
+        plates = self._scene_filtered_model().plates
+        meshes = [self._plate_meshes(plate)[0] for plate in plates.values()]
         lines = dashed_plate_member_intersections(meshes, self._member_batch, include_member_pairs=True)
         if self._plate_intersection_actor is not None:
             self.plotter.remove_actor(self._plate_intersection_actor, reset_camera=False, render=False)
@@ -2793,7 +2805,7 @@ class StructureScene(QWidget):
                 name for name, (start, end) in self._member_batch.face_point_ranges.items()
                 if end > start and name in self._member_batch.face_cell_ranges
             )
-            self._plate_intersection_plate_names = tuple(self._model.plates)
+            self._plate_intersection_plate_names = tuple(plates)
             actor = self.plotter.add_mesh(
                 lines, color='#454b52', line_width=1.5, lighting=False,
                 pickable=False, reset_camera=False, render=False, name="plate-member-intersections",
@@ -2905,8 +2917,8 @@ class StructureScene(QWidget):
         picker = vtk.vtkCellPicker()
         picker.SetTolerance(0.0005)
         picker.PickFromListOn()
-        for actor in self._plate_actors.values():
-            if actor.GetVisibility():
+        for name, actor in self._plate_actors.items():
+            if actor.GetVisibility() and self._scene_plate_selectable(name):
                 picker.AddPickList(actor)
         x, y = position or self.plotter.iren.get_event_position()
         if not picker.Pick(x, y, 0, self.plotter.renderer):
@@ -3841,7 +3853,7 @@ class StructureScene(QWidget):
         """Select visible plate surfaces intersecting or contained by a drag box."""
         visible_plates = {
             name: actor for name, actor in self._plate_actors.items()
-            if actor.GetVisibility()
+            if actor.GetVisibility() and self._scene_plate_selectable(name)
         }
         if not visible_plates:
             return set()
@@ -7127,6 +7139,8 @@ class StructureScene(QWidget):
         hidden_plate_names = deformed_plate_names | (
             self._plate_result_names if self._analysis_visible else set()
         )
+        if self._scene_selection_mode != "reveal":
+            hidden_plate_names |= self._scene_hidden_plates()
         for name, actor in self._plate_actors.items():
             actor.SetVisibility(name not in hidden_plate_names)
         for name, actor in self._plate_edge_actors.items():
@@ -9127,6 +9141,7 @@ class StructureScene(QWidget):
                 return (
                     kind == "bar" and name in hidden_members
                     or kind == "rigid_bar" and name in hidden_rigid_bars
+                    or kind == "plate" and name in self._scene_hidden_plates()
                 )
             if kind == "bar":
                 return name not in hidden_members
@@ -9134,6 +9149,8 @@ class StructureScene(QWidget):
                 return name not in hidden_rigid_bars
             if kind == "node":
                 return name in visible_nodes and self._scene_selection_mode is None
+            if kind == "plate":
+                return name not in self._scene_hidden_plates()
             return self._scene_selection_mode is None
 
         selected_elements = self._selected_elements or (

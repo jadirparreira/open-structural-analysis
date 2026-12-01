@@ -69,6 +69,7 @@ class StructuralModel:
         self.revision = 0
         self.scene_views: dict[str, set[str]] = {"Completo": set()}
         self.scene_view_hidden_rigid_bars: dict[str, set[str]] = {"Completo": set()}
+        self.scene_view_hidden_plates: dict[str, set[str]] = {"Completo": set()}
         self.active_scene_view = "Completo"
         self.view_revision = 0
 
@@ -429,6 +430,8 @@ class StructuralModel:
             raise ValueError("Placa não encontrada.")
         vertex_nodes = self.plates[name].vertex_nodes
         del self.plates[name]
+        for hidden in self.scene_view_hidden_plates.values():
+            hidden.discard(name)
         self.plate_display_names.pop(name, None)
         self._remove_detail_subtraction_references("plate", name)
         for action_name, action in tuple(self.actions.items()):
@@ -465,6 +468,9 @@ class StructuralModel:
             candidate.plate_display_names[name] = self.plate_display_names[name]
         candidate.import_metadata = self.import_metadata.copy()
         candidate.scene_views = {key: set(value) for key, value in self.scene_views.items()}
+        candidate.scene_view_hidden_plates = {
+            key: set(value) for key, value in self.scene_view_hidden_plates.items()
+        }
 
         def child_supports(contour):
             retained = []
@@ -514,6 +520,9 @@ class StructuralModel:
         )
         second_plate = replace(second_plate, detail_subtractions=source.detail_subtractions)
         candidate.plates[second_plate.name] = second_plate
+        for hidden in candidate.scene_view_hidden_plates.values():
+            if name in hidden:
+                hidden.add(second_plate.name)
 
         plate_actions = tuple(
             action for action in self.actions.values() if action.target == name
@@ -557,6 +566,7 @@ class StructuralModel:
         self.nodes.update(candidate.nodes)
         self.plates.clear()
         self.plates.update(candidate.plates)
+        self.scene_view_hidden_plates = candidate.scene_view_hidden_plates
         self.actions.clear()
         self.actions.update(candidate.actions)
         self.plate_display_names.clear()
@@ -727,6 +737,11 @@ class StructuralModel:
         self.nodes.update(candidate.nodes)
         self.plates.clear()
         self.plates.update(candidate.plates)
+        for hidden in self.scene_view_hidden_plates.values():
+            was_hidden = first_name in hidden and second_name in hidden
+            hidden.difference_update((first_name, second_name))
+            if was_hidden:
+                hidden.add(first_name)
         self.actions.clear()
         self.actions.update(candidate.actions)
         self.plate_display_names.clear()
@@ -867,6 +882,8 @@ class StructuralModel:
             hidden.intersection_update(self.bars)
         for hidden in self.scene_view_hidden_rigid_bars.values():
             hidden.intersection_update(self.rigid_bars)
+        for hidden in self.scene_view_hidden_plates.values():
+            hidden.intersection_update(self.plates)
 
     def add_scene_view(self, name: str) -> None:
         name = name.strip()
@@ -874,6 +891,7 @@ class StructuralModel:
             raise ValueError("Informe um nome de vista único.")
         self.scene_views[name] = set()
         self.scene_view_hidden_rigid_bars[name] = set()
+        self.scene_view_hidden_plates[name] = set()
         self.active_scene_view = name
         self.view_revision += 1
 
@@ -905,6 +923,7 @@ class StructuralModel:
             return
         del self.scene_views[name]
         self.scene_view_hidden_rigid_bars.pop(name, None)
+        self.scene_view_hidden_plates.pop(name, None)
         if self.active_scene_view == name:
             self.active_scene_view = "Completo"
         self.view_revision += 1
@@ -924,6 +943,10 @@ class StructuralModel:
         self.scene_view_hidden_rigid_bars = {
             (new_name if name == old_name else name): hidden
             for name, hidden in self.scene_view_hidden_rigid_bars.items()
+        }
+        self.scene_view_hidden_plates = {
+            (new_name if name == old_name else name): hidden
+            for name, hidden in self.scene_view_hidden_plates.items()
         }
         if self.active_scene_view == old_name:
             self.active_scene_view = new_name
@@ -959,13 +982,27 @@ class StructuralModel:
         if current != before:
             self.view_revision += 1
 
+    def set_scene_plates_hidden(self, names: set[str], hidden: bool) -> None:
+        if self.active_scene_view == "Completo":
+            return
+        current = self.scene_view_hidden_plates.setdefault(self.active_scene_view, set())
+        before = current.copy()
+        if hidden:
+            current.update(names.intersection(self.plates))
+        else:
+            current.difference_update(names)
+        if current != before:
+            self.view_revision += 1
+
     def show_all_scene_members(self) -> None:
         if self.active_scene_view != "Completo":
             members = self.scene_views[self.active_scene_view]
             rigid_bars = self.scene_view_hidden_rigid_bars[self.active_scene_view]
-            if members or rigid_bars:
+            plates = self.scene_view_hidden_plates.setdefault(self.active_scene_view, set())
+            if members or rigid_bars or plates:
                 members.clear()
                 rigid_bars.clear()
+                plates.clear()
                 self.view_revision += 1
 
     @staticmethod
@@ -2229,7 +2266,7 @@ class StructuralModel:
             self.bars.update(new_bars)
             self.rigid_bars.update(new_rigid_bars)
             self.plates.update(new_plates)
-            for hidden in self.scene_views.values():
+            for hidden in self.scene_view_hidden_plates.values():
                 hidden.update(
                     copied_name for source_name, copied_name in copied_plate_sources.items()
                     if source_name in hidden
@@ -2708,6 +2745,7 @@ class StructuralModel:
         self.selected_action_group = "PP+AP+AV"
         self.scene_views = {"Completo": set()}
         self.scene_view_hidden_rigid_bars = {"Completo": set()}
+        self.scene_view_hidden_plates = {"Completo": set()}
         self.active_scene_view = "Completo"
         self.view_revision += 1
         self._touch()

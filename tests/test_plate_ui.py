@@ -37,6 +37,25 @@ def click(window, kind, name):
     window.scene.element_clicked.emit(kind, name, window.scene.element_center(kind, name))
 
 
+def test_geometry_visibility_commands_hide_and_reveal_plates(window):
+    plate = window.model.add_plate(((0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.)))
+    window.model.add_scene_view("Sem laje")
+    window.top_icon_palette.reload_scene_views()
+    window.scene.render_model(window.model)
+    window.start_scene_hide_selection()
+    window.scene.selection_changed.emit((("plate", plate.name),))
+    assert window.selected_elements == [("plate", plate.name)]
+    window._confirm_scene_view_selection()
+    assert window.model.scene_view_hidden_plates["Sem laje"] == {plate.name}
+    assert not window.scene._plate_actors[plate.name].GetVisibility()
+    window.start_scene_reveal_selection()
+    assert window.scene._plate_actors[plate.name].GetVisibility()
+    window.scene.selection_changed.emit((("plate", plate.name),))
+    window._confirm_scene_view_selection()
+    assert not window.model.scene_view_hidden_plates["Sem laje"]
+    assert window.scene._plate_actors[plate.name].GetVisibility()
+
+
 def test_closed_contour_create_inspect_save_delete(window, tmp_path):
     window.start_plate_placement()
     for name in ('B1', 'B2', 'B3'):

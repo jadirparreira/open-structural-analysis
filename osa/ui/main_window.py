@@ -968,7 +968,7 @@ class MainWindow(QMainWindow):
             self.current_path.name if self.current_path else "",
             tuple(sorted(self._memorial_cover_settings.items())),
             tuple(str(self.project_sheets_palette._project_settings.get(field, ""))
-                  for field in ("work", "client", "address", "responsible", "crea")),
+                  for field in ("work", "client", "address", "responsible", "crea", "crea_state")),
         )
 
     def _ensure_structure_report_preview(self) -> None:
@@ -1007,6 +1007,7 @@ class MainWindow(QMainWindow):
                 "client": self.project_sheets_palette._project_settings.get("client", ""),
                 "author": self.project_sheets_palette._project_settings.get("responsible", ""),
                 "crea": self.project_sheets_palette._project_settings.get("crea", ""),
+                "crea_state": self.project_sheets_palette._project_settings.get("crea_state", "SP"),
                 "address": self.project_sheets_palette._project_settings.get("address", ""),
             },
         )
@@ -2653,11 +2654,14 @@ class MainWindow(QMainWindow):
         project_settings = self.project_sheets_palette._project_settings
         cover_settings = {
             "title": "Memorial de cálculo estrutural",
+            "revision": "",
+            "date": "",
             "work": str(project_settings.get("work", "")),
             "client": str(project_settings.get("client", "")),
             "model_mode": "analytic",
             "author": str(project_settings.get("responsible", "")),
             "crea": str(project_settings.get("crea", "")),
+            "crea_state": str(project_settings.get("crea_state", "SP")),
         }
         saved_cover_settings = state.get("memorial_cover_settings", {})
         if isinstance(saved_cover_settings, dict):
@@ -2899,7 +2903,7 @@ class MainWindow(QMainWindow):
     def open_memorial_settings(self) -> None:
         palette = self.project_sheets_palette
         dialog = MemorialSettingsDialog(
-            palette._project_settings, self._memorial_cover_settings, self,
+            palette._project_settings, self._memorial_cover_settings, self, model=self.model,
         )
         dialog.move(self.geometry().center() - dialog.rect().center())
         if dialog.exec() != QDialog.DialogCode.Accepted or dialog.result_project_settings is None:
@@ -6019,7 +6023,7 @@ class MainWindow(QMainWindow):
         action = "Ocultar" if mode == "hide" else "Reexibir"
         self.history.append(
             f"> <b>{action}</b> <span style='color:#57606a'>"
-            "(Selecione barras e barras rígidas; use Ctrl para multiseleção e pressione ENTER para confirmar)</span>"
+            "(Selecione barras, barras rígidas e placas; use Ctrl para multiseleção e pressione ENTER para confirmar)</span>"
         )
         self.scene.plotter.setFocus()
 
@@ -6035,7 +6039,8 @@ class MainWindow(QMainWindow):
             return
         member_names = {name for kind, name in self.selected_elements if kind == "bar"}
         rigid_bar_names = {name for kind, name in self.selected_elements if kind == "rigid_bar"}
-        if not member_names and not rigid_bar_names:
+        plate_names = {name for kind, name in self.selected_elements if kind == "plate"}
+        if not member_names and not rigid_bar_names and not plate_names:
             self.history.append(
                 "> <b>Cena</b> <span style='color:#8c959f'>"
                 "(Selecione pelo menos um elemento e pressione ENTER)</span>"
@@ -6044,13 +6049,14 @@ class MainWindow(QMainWindow):
         hidden = mode == "scene_hide_selection"
         self.model.set_scene_members_hidden(member_names, hidden)
         self.model.set_scene_rigid_bars_hidden(rigid_bar_names, hidden)
+        self.model.set_scene_plates_hidden(plate_names, hidden)
         self._command_mode = None
         self.clear_selection()
         self.scene.set_scene_selection_mode(None)
         action = "ocultado(s)" if mode == "scene_hide_selection" else "reexibido(s)"
         self.history.append(
             f"> <b>Cena</b> <span style='color:#57606a'>"
-            f"({len(member_names)} barra(s) e {len(rigid_bar_names)} barra(s) rígida(s) "
+            f"({len(member_names)} barra(s), {len(rigid_bar_names)} barra(s) rígida(s) e {len(plate_names)} placa(s) "
             f"{action})</span>"
         )
 
@@ -7796,7 +7802,7 @@ class MainWindow(QMainWindow):
             elements = tuple(expanded)
         if self._command_mode in {"scene_hide_selection", "scene_reveal_selection"}:
             self.selected_elements = [
-                target for target in elements if target[0] in {"bar", "rigid_bar"}
+                target for target in elements if target[0] in {"bar", "rigid_bar", "plate"}
             ]
             self.selected = self.selected_elements[-1] if self.selected_elements else None
             return

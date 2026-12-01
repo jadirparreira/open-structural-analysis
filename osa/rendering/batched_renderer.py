@@ -19,6 +19,7 @@ import vtk
 from vtk.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkFiltersGeometry import vtkDataSetSurfaceFilter
 
+from osa.domain.scene_views import visible_node_names
 from osa.sections import section_shape
 
 from .grid_renderer import GridRenderer
@@ -420,21 +421,10 @@ def prepare_scene_geometry(
     visible_bars = {
         name: member for name, member in model.bars.items() if name not in hidden_members
     }
-    connected: set[str] = set()
-    visible_connected: set[str] = set()
-    for member in model.bars.values():
-        endpoints = (member.start_node, member.end_node)
-        connected.update(endpoints)
-        if member.name not in hidden_members:
-            visible_connected.update(endpoints)
-    for name, rigid in model.rigid_bars.items():
-        endpoints = (rigid.start_node, rigid.end_node)
-        connected.update(endpoints)
-        if name not in hidden_rigid_bars:
-            visible_connected.update(endpoints)
-    visible_node_names = set(model.nodes).difference(connected).union(visible_connected)
+    hidden_plates = model.scene_view_hidden_plates.get(model.active_scene_view, ())
+    visible_node_names_set = visible_node_names(model, hidden_members, hidden_rigid_bars, hidden_plates)
     visible_nodes = {
-        name: node for name, node in model.nodes.items() if name in visible_node_names
+        name: node for name, node in model.nodes.items() if name in visible_node_names_set
     }
 
     member_renderer = BatchedMemberRenderer()

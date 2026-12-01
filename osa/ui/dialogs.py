@@ -2,6 +2,7 @@ import math
 import copy
 import hashlib
 import logging
+from datetime import date
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,6 +13,7 @@ from PySide6.QtCore import QObject, QPointF, QRunnable, QThreadPool, Signal
 from .selector import SelectorComboBox
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QGroupBox,
     QHeaderView,
     QListWidgetItem,
     QScrollArea,
@@ -53,6 +55,33 @@ PROJECT_MANUAL_URL = "https://www.opensa.com.br/manual"
 PROJECT_GITHUB_URL = "https://github.com/jadirparreira/open-structural-analysis"
 PROJECT_VERSION = "2026.6-dev"
 _LOGGER = logging.getLogger(__name__)
+
+
+def _crea_input_row(parent: QWidget, settings: dict):
+    row = QWidget(parent)
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(8)
+    state = SelectorComboBox(row)
+    state.setObjectName("creaStateSelector")
+    state.setAccessibleName("UF do CREA")
+    state.addItems((
+        "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO",
+        "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI",
+        "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO",
+    ))
+    index = state.findText(str(settings.get("crea_state", "SP")))
+    state.setCurrentIndex(index if index >= 0 else state.findText("SP"))
+    state.setFixedWidth(68)
+    state.setStyleSheet(
+        "QComboBox#creaStateSelector::drop-down { width: 0; border: 0; }"
+        "QComboBox#creaStateSelector::down-arrow { image: none; }"
+    )
+    number = QLineEdit(str(settings.get("crea", "")), row)
+    number.setAccessibleName("Número do CREA")
+    layout.addWidget(state)
+    layout.addWidget(number, 1)
+    return row, state, number
 
 
 class ProjectSheetTextDialog(QDialog):
@@ -3834,7 +3863,7 @@ class _DimensionColorDialog(QDialog):
 class MemorialSettingsDialog(QDialog):
     """Settings for the structural memorial, including shared project data."""
 
-    def __init__(self, project_settings: dict, cover_settings: dict, parent=None) -> None:
+    def __init__(self, project_settings: dict, cover_settings: dict, parent=None, *, model=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Configurações do memorial")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -3842,6 +3871,7 @@ class MemorialSettingsDialog(QDialog):
         self._project_settings = dict(project_settings)
         self._cover_settings = dict(cover_settings)
         self._initial_cover_settings = dict(cover_settings)
+        self._object_model = model
         self.result_project_settings: dict | None = None
         self.result_cover_settings: dict | None = None
         self.setStyleSheet(
@@ -3853,9 +3883,10 @@ class MemorialSettingsDialog(QDialog):
             "QListWidget::item:selected { background: #d0d7de; color: #24292f; }"
             "QLabel { color: #57606a; }"
             "QLabel#dialogTitle { color: #24292f; font-size: 14px; font-weight: 600; }"
-            "QLineEdit, QComboBox { min-height: 32px; padding: 2px 9px; border: 1px solid #d0d7de; "
+            "QLineEdit, QComboBox, QTextEdit { min-height: 32px; padding: 2px 9px; border: 1px solid #d0d7de; "
             "border-radius: 6px; background: #ffffff; color: #24292f; }"
             "QComboBox::drop-down { width: 22px; border: 0; }"
+            "QComboBox:disabled { color: #8c959f; background: #f6f8fa; border-color: #d8dee4; }"
             "QPushButton#cancelMemorialSettings, QPushButton#saveMemorialSettings { min-height: 34px; "
             "padding: 4px 14px; border: 1px solid #d0d7de; border-radius: 7px; "
             "color: #24292f; background: #f6f8fa; }"
@@ -3866,6 +3897,19 @@ class MemorialSettingsDialog(QDialog):
             "QPushButton#attachMemorialIdentityButton { min-height: 34px; padding: 4px 12px; "
             "border: 1px solid #d0d7de; border-radius: 7px; background: #f6f8fa; color: #24292f; }"
             "QPushButton#attachMemorialIdentityButton:hover { background: #eaeef2; }"
+            "QPushButton#restoreObjectText, QPushButton#restoreDescriptionText, "
+            "QPushButton#restoreReferencesText, QPushButton#automaticReferences { "
+            "min-height: 28px; padding: 3px 10px; "
+            "border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; color: #24292f; }"
+            "QPushButton#restoreObjectText:hover { background: #eaeef2; }"
+            "QPushButton#restoreDescriptionText:hover { background: #eaeef2; }"
+            "QPushButton#restoreReferencesText:hover, QPushButton#automaticReferences:hover { background: #eaeef2; }"
+            "QPushButton#restoreObjectText:disabled { color: #8c959f; background: #f6f8fa; "
+            "border-color: #d8dee4; }"
+            "QPushButton#restoreDescriptionText:disabled { color: #8c959f; background: #f6f8fa; "
+            "border-color: #d8dee4; }"
+            "QPushButton#restoreReferencesText:disabled, QPushButton#automaticReferences:disabled "
+            "{ color: #8c959f; background: #f6f8fa; border-color: #d8dee4; }"
         )
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -3887,7 +3931,7 @@ class MemorialSettingsDialog(QDialog):
         navigation.setFixedWidth(170)
         navigation.setSpacing(8)
         navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        navigation.addItems(("Memorial", "Capa"))
+        navigation.addItems(("Memorial", "Capa", "Objeto", "Descrição", "Geometria", "Referências"))
         navigation.setCurrentRow(0)
         content.addWidget(navigation)
         pages = QStackedWidget(self)
@@ -3897,6 +3941,26 @@ class MemorialSettingsDialog(QDialog):
         cover_scroll.setFrameShape(QFrame.Shape.NoFrame)
         cover_scroll.setWidget(self._build_cover_settings())
         pages.addWidget(cover_scroll)
+        object_scroll = QScrollArea(self)
+        object_scroll.setWidgetResizable(True)
+        object_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        object_scroll.setWidget(self._build_object_settings())
+        pages.addWidget(object_scroll)
+        description_scroll = QScrollArea(self)
+        description_scroll.setWidgetResizable(True)
+        description_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        description_scroll.setWidget(self._build_description_settings())
+        pages.addWidget(description_scroll)
+        geometry_scroll = QScrollArea(self)
+        geometry_scroll.setWidgetResizable(True)
+        geometry_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        geometry_scroll.setWidget(self._build_geometry_settings())
+        pages.addWidget(geometry_scroll)
+        references_scroll = QScrollArea(self)
+        references_scroll.setWidgetResizable(True)
+        references_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        references_scroll.setWidget(self._build_references_settings())
+        pages.addWidget(references_scroll)
         navigation.currentRowChanged.connect(pages.setCurrentIndex)
         content.addWidget(pages, 1)
         outer.addLayout(content, 1)
@@ -3935,10 +3999,339 @@ class MemorialSettingsDialog(QDialog):
         form.addRow("Endereço", self.address_edit)
         self.responsible_edit = QLineEdit(str(self._project_settings.get("responsible", "")), page)
         form.addRow("Responsável", self.responsible_edit)
-        self.crea_edit = QLineEdit(str(self._project_settings.get("crea", "")), page)
-        form.addRow("CREA", self.crea_edit)
+        crea_row, self.crea_state_selector, self.crea_edit = _crea_input_row(page, self._project_settings)
+        form.addRow("CREA", crea_row)
         layout.addLayout(form)
 
+        layout.addStretch(1)
+        return page
+
+    def _build_object_settings(self) -> QWidget:
+        from osa.reports.memorial_text import OBJECT_PURPOSES
+
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel("Objeto", page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        layout.addWidget(QLabel("Finalidade do estudo", page))
+        self.object_purpose_selector = SelectorComboBox(page)
+        for label, value in OBJECT_PURPOSES:
+            self.object_purpose_selector.addItem(label, value)
+        index = self.object_purpose_selector.findData(self._cover_settings.get("object_purpose", "verification"))
+        self.object_purpose_selector.setCurrentIndex(index if index >= 0 else 1)
+        layout.addWidget(self.object_purpose_selector)
+        self.object_checks = {}
+        for key, label in (
+            ("object_show_location", "Apresentar localização"),
+            ("object_show_dimensions", "Apresentar dimensões em planta"),
+            ("object_show_software", "Apresentar programa e versão"),
+        ):
+            check = QCheckBox(label, page)
+            check.setChecked(bool(self._cover_settings.get(key, True)))
+            self.object_checks[key] = check
+            layout.addWidget(check)
+        layout.addWidget(QLabel("Exclusões de escopo (opcional)", page))
+        self.object_exclusions_edit = QTextEdit(page)
+        self.object_exclusions_edit.setAcceptRichText(False)
+        self.object_exclusions_edit.setPlainText(str(self._cover_settings.get("object_exclusions", "")))
+        self.object_exclusions_edit.setPlaceholderText("Ex.: dimensionamento das fundações e das ligações")
+        self.object_exclusions_edit.setFixedHeight(70)
+        layout.addWidget(self.object_exclusions_edit)
+        preview_heading = QHBoxLayout()
+        preview_heading.addWidget(QLabel("Prévia do texto", page))
+        preview_heading.addStretch(1)
+        self.object_restore_button = QPushButton("Restaurar texto automático", page)
+        self.object_restore_button.setObjectName("restoreObjectText")
+        self.object_restore_button.clicked.connect(self._restore_object_text)
+        preview_heading.addWidget(self.object_restore_button)
+        layout.addLayout(preview_heading)
+        self.object_preview = QTextEdit(page)
+        self.object_preview.setAcceptRichText(False)
+        self.object_preview.setMinimumHeight(210)
+        layout.addWidget(self.object_preview, 1)
+        custom_text = self._cover_settings.get("object_custom_text")
+        self._object_custom_text = custom_text if isinstance(custom_text, str) else None
+        if self._object_custom_text is not None:
+            self.object_preview.setPlainText(self._object_custom_text)
+        self.object_preview.textChanged.connect(self._object_text_edited)
+        self.object_purpose_selector.currentIndexChanged.connect(self._update_object_preview)
+        self.object_exclusions_edit.textChanged.connect(self._update_object_preview)
+        for check in self.object_checks.values():
+            check.toggled.connect(self._update_object_preview)
+        self.work_edit.textChanged.connect(self._update_object_preview)
+        self.address_edit.textChanged.connect(self._update_object_preview)
+        self._update_object_preview()
+        return page
+
+    def _update_object_preview(self) -> None:
+        from osa.reports.memorial_text import object_paragraphs
+
+        self._object_automatic_text = "\n\n".join(object_paragraphs(
+            work=self.work_edit.text() or "Estrutura", address=self.address_edit.text(),
+            model=self._object_model, purpose=self.object_purpose_selector.currentData(),
+            show_location=self.object_checks["object_show_location"].isChecked(),
+            show_dimensions=self.object_checks["object_show_dimensions"].isChecked(),
+            show_software=self.object_checks["object_show_software"].isChecked(),
+            exclusions=self.object_exclusions_edit.toPlainText(),
+        ))
+        if self._object_custom_text is None:
+            with QSignalBlocker(self.object_preview):
+                self.object_preview.setPlainText(self._object_automatic_text)
+        self._object_text_edited()
+
+    def _object_text_edited(self) -> None:
+        text = self.object_preview.toPlainText()
+        self._object_custom_text = text if text != self._object_automatic_text else None
+        modified = self._object_custom_text is not None
+        self.object_restore_button.setText("Restaurar texto automático" if modified else "Texto original")
+        self.object_restore_button.setEnabled(modified)
+
+    def _restore_object_text(self) -> None:
+        self._object_custom_text = None
+        self._update_object_preview()
+
+    def _build_description_settings(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel("Descrição", page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        layout.addWidget(QLabel("Descrição qualitativa", page))
+        self.description_edit = QTextEdit(page)
+        self.description_edit.setAcceptRichText(False)
+        self.description_edit.setPlainText(str(self._cover_settings.get("description_text", "")))
+        self.description_edit.setPlaceholderText(
+            "Descreva a estrutura, sua organização e os aspectos que deseja apresentar no início do capítulo."
+        )
+        self.description_edit.setFixedHeight(100)
+        layout.addWidget(self.description_edit)
+        preview_heading = QHBoxLayout()
+        preview_heading.addWidget(QLabel("Prévia do texto", page))
+        preview_heading.addStretch(1)
+        self.description_restore_button = QPushButton("Texto original", page)
+        self.description_restore_button.setObjectName("restoreDescriptionText")
+        self.description_restore_button.clicked.connect(self._restore_description_text)
+        preview_heading.addWidget(self.description_restore_button)
+        layout.addLayout(preview_heading)
+        self.description_preview = QTextEdit(page)
+        self.description_preview.setAcceptRichText(False)
+        self.description_preview.setMinimumHeight(280)
+        layout.addWidget(self.description_preview, 1)
+        custom_text = self._cover_settings.get("description_custom_text")
+        self._description_custom_text = custom_text if isinstance(custom_text, str) else None
+        if self._description_custom_text is not None:
+            self.description_preview.setPlainText(self._description_custom_text)
+        self.description_preview.textChanged.connect(self._description_text_edited)
+        self.description_edit.textChanged.connect(self._update_description_preview)
+        self._update_description_preview()
+        return page
+
+    def _update_description_preview(self) -> None:
+        from osa.reports.memorial_description import description_text
+
+        self._description_automatic_text = description_text(
+            self._object_model, self.description_edit.toPlainText(),
+        )
+        if self._description_custom_text is None:
+            with QSignalBlocker(self.description_preview):
+                self.description_preview.setPlainText(self._description_automatic_text)
+        self._description_text_edited()
+
+    def _description_text_edited(self) -> None:
+        text = self.description_preview.toPlainText()
+        self._description_custom_text = text if text != self._description_automatic_text else None
+        modified = self._description_custom_text is not None
+        self.description_restore_button.setText("Restaurar texto automático" if modified else "Texto original")
+        self.description_restore_button.setEnabled(modified)
+
+    def _restore_description_text(self) -> None:
+        self._description_custom_text = None
+        self._update_description_preview()
+
+    def _build_references_settings(self) -> QWidget:
+        from osa.reports.memorial_references import REFERENCES, automatic_references, selected_references
+
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel("Referências", page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        selection_heading = QHBoxLayout()
+        selection_heading.addWidget(QLabel("Normas", page))
+        selection_heading.addStretch(1)
+        self.references_automatic_button = QPushButton("Seleção automática", page)
+        self.references_automatic_button.setObjectName("automaticReferences")
+        self.references_automatic_button.clicked.connect(self._restore_reference_selection)
+        selection_heading.addWidget(self.references_automatic_button)
+        layout.addLayout(selection_heading)
+        saved = self._cover_settings.get("references_overrides", {})
+        self._references_overrides = {
+            reference.key: saved[reference.key] for reference in REFERENCES
+            if isinstance(saved, dict) and isinstance(saved.get(reference.key), bool)
+        }
+        selected = selected_references(self._object_model, self._references_overrides)
+        automatic = automatic_references(self._object_model)
+        self.references_checks = {}
+        for reference in REFERENCES:
+            check = QCheckBox(f"ABNT NBR {reference.edition.split(' ')[0]} — {reference.label}", page)
+            check.setToolTip(reference.text + "\nSeleção automática: " +
+                             ("ativada" if automatic[reference.key] else "desativada"))
+            check.setChecked(selected[reference.key])
+            check.toggled.connect(lambda value, key=reference.key: self._reference_toggled(key, value))
+            self.references_checks[reference.key] = check
+            layout.addWidget(check)
+        preview_heading = QHBoxLayout()
+        preview_heading.addWidget(QLabel("Prévia do texto", page))
+        preview_heading.addStretch(1)
+        self.references_restore_button = QPushButton("Texto original", page)
+        self.references_restore_button.setObjectName("restoreReferencesText")
+        self.references_restore_button.clicked.connect(self._restore_references_text)
+        preview_heading.addWidget(self.references_restore_button)
+        layout.addLayout(preview_heading)
+        self.references_preview = QTextEdit(page)
+        self.references_preview.setAcceptRichText(False)
+        self.references_preview.setMinimumHeight(220)
+        layout.addWidget(self.references_preview, 1)
+        custom_text = self._cover_settings.get("references_custom_text")
+        self._references_custom_text = custom_text if isinstance(custom_text, str) else None
+        if self._references_custom_text is not None:
+            self.references_preview.setPlainText(self._references_custom_text)
+        self.references_preview.textChanged.connect(self._references_text_edited)
+        self._update_references_preview()
+        return page
+
+    def _reference_toggled(self, key: str, value: bool) -> None:
+        self._references_overrides[key] = value
+        self._update_references_preview()
+
+    def _restore_reference_selection(self) -> None:
+        from osa.reports.memorial_references import automatic_references
+
+        self._references_overrides.clear()
+        for key, selected in automatic_references(self._object_model).items():
+            with QSignalBlocker(self.references_checks[key]):
+                self.references_checks[key].setChecked(selected)
+        self._update_references_preview()
+
+    def _update_references_preview(self) -> None:
+        from osa.reports.memorial_references import references_text
+
+        self._references_automatic_text = references_text(self._object_model, self._references_overrides)
+        if self._references_custom_text is None:
+            with QSignalBlocker(self.references_preview):
+                self.references_preview.setPlainText(self._references_automatic_text)
+        self.references_automatic_button.setEnabled(bool(self._references_overrides))
+        self._references_text_edited()
+
+    def _references_text_edited(self) -> None:
+        text = self.references_preview.toPlainText()
+        self._references_custom_text = text if text != self._references_automatic_text else None
+        modified = self._references_custom_text is not None
+        self.references_restore_button.setText("Restaurar texto automático" if modified else "Texto original")
+        self.references_restore_button.setEnabled(modified)
+
+    def _restore_references_text(self) -> None:
+        self._references_custom_text = None
+        self._update_references_preview()
+
+    def _build_geometry_settings(self) -> QWidget:
+        from osa.reports.geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS, GEOMETRY_ANNEXES
+
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel("Geometria", page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        group_style = (
+            "QGroupBox#memorialGeometryGroup { border: 0; "
+            "margin-top: 10px; padding: 8px 0; color: #57606a; }"
+            "QGroupBox#memorialGeometryGroup::title { subcontrol-origin: margin; left: 0; padding: 0; }"
+        )
+        annex_group = QGroupBox("Anexos", page)
+        annex_group.setObjectName("memorialGeometryGroup")
+        annex_group.setStyleSheet(group_style)
+        annex_layout = QVBoxLayout(annex_group)
+        annex_settings = self._cover_settings.get("geometry_annexes", {})
+        self.geometry_annex_checks = {}
+        for key, label in GEOMETRY_ANNEXES:
+            check = QCheckBox(label, annex_group)
+            check.setChecked(bool(annex_settings.get(key, True)))
+            self.geometry_annex_checks[key] = check
+            annex_layout.addWidget(check)
+        layout.addWidget(annex_group)
+        views_group = QGroupBox("Vistas", page)
+        views_group.setObjectName("memorialGeometryGroup")
+        views_group.setStyleSheet(group_style)
+        views_layout = QVBoxLayout(views_group)
+        views_layout.setSpacing(10)
+        layout.addWidget(views_group)
+        names = ["Completo"]
+        if self._object_model is not None:
+            names.extend(name for name in self._object_model.scene_views if name != "Completo")
+        saved = self._cover_settings.get("geometry_scene_views", {})
+        self.geometry_scene_controls = {}
+        for name in names:
+            settings = saved.get(name, {})
+            card = QFrame(views_group)
+            card.setObjectName("memorialGeometryViewCard")
+            card.setStyleSheet(
+                "QFrame#memorialGeometryViewCard { border: 1px solid #d0d7de; "
+                "border-radius: 6px; background: #ffffff; }"
+            )
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(12, 10, 12, 10)
+            card_layout.setSpacing(8)
+            header = QHBoxLayout()
+            enabled = QCheckBox(name, card)
+            enabled.setChecked(bool(settings.get("enabled", True)))
+            header.addWidget(enabled, 1)
+            card_layout.addLayout(header)
+            directions = QGridLayout()
+            directions.setHorizontalSpacing(12)
+            directions.setVerticalSpacing(6)
+            selected = settings.get("views", self._cover_settings.get("geometry_views", DEFAULT_GEOMETRY_VIEWS))
+            checks, mode_selectors = {}, {}
+            default_mode = settings.get("model_mode", self._cover_settings.get("geometry_model_mode", "analytic"))
+            saved_modes = settings.get("direction_modes", {})
+            for index, (key, label, _view, _direction) in enumerate(GEOMETRY_VIEWS):
+                check = QCheckBox(label, card)
+                check.setChecked(key in selected)
+                checks[key] = check
+                selector = SelectorComboBox(card)
+                selector.setFixedWidth(120)
+                selector.setAccessibleName(f"Modelo da direção {label} na vista {name}")
+                for model_label, value in (("Analítico", "analytic"), ("Executivo", "executive"), ("Ambos", "both")):
+                    selector.addItem(model_label, value)
+                selector.setCurrentIndex(max(0, selector.findData(saved_modes.get(key, default_mode))))
+                mode_selectors[key] = selector
+                row, column = index // 2, (index % 2) * 2
+                directions.addWidget(check, row, column)
+                directions.addWidget(selector, row, column + 1)
+                check.toggled.connect(
+                    lambda active, selector=selector, enabled=enabled: selector.setEnabled(active and enabled.isChecked())
+                )
+            directions.setColumnStretch(0, 1)
+            directions.setColumnStretch(2, 1)
+            card_layout.addLayout(directions)
+
+            def set_enabled(active, checks=checks, selectors=mode_selectors):
+                for key, check in checks.items():
+                    check.setEnabled(active)
+                    selectors[key].setEnabled(active and check.isChecked())
+
+            enabled.toggled.connect(set_enabled)
+            set_enabled(enabled.isChecked())
+            self.geometry_scene_controls[name] = {"enabled": enabled, "modes": mode_selectors, "views": checks}
+            views_layout.addWidget(card)
         layout.addStretch(1)
         return page
 
@@ -3950,11 +4343,15 @@ class MemorialSettingsDialog(QDialog):
         heading = QLabel("Capa")
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
-        form = QFormLayout()
+        form = QGridLayout()
+        form.setColumnStretch(1, 1)
+        form.setColumnStretch(3, 1)
+        form.setHorizontalSpacing(8)
         self.cover_title_edit = QLineEdit(
             str(self._cover_settings.get("title", "Memorial de cálculo estrutural")), page
         )
-        form.addRow("Título", self.cover_title_edit)
+        form.addWidget(QLabel("Título", page), 0, 0)
+        form.addWidget(self.cover_title_edit, 0, 1, 1, 3)
         self.cover_model_selector = SelectorComboBox(page)
         self.cover_model_selector.setObjectName("memorialCoverModelSelector")
         self.cover_model_selector.addItem("Analítico", "analytic")
@@ -3972,14 +4369,25 @@ class MemorialSettingsDialog(QDialog):
         self.cover_direction_selector.setCurrentIndex(
             max(0, self.cover_direction_selector.findData(direction))
         )
-        model_row = QWidget(page)
-        model_row_layout = QHBoxLayout(model_row)
-        model_row_layout.setContentsMargins(0, 0, 0, 0)
-        model_row_layout.setSpacing(8)
-        model_row_layout.addWidget(self.cover_model_selector, 1)
-        model_row_layout.addWidget(QLabel("Direção", model_row))
-        model_row_layout.addWidget(self.cover_direction_selector, 1)
-        form.addRow("Modelo", model_row)
+        form.addWidget(QLabel("Modelo", page), 1, 0)
+        form.addWidget(self.cover_model_selector, 1, 1)
+        form.addWidget(QLabel("Direção", page), 1, 2)
+        form.addWidget(self.cover_direction_selector, 1, 3)
+        self.cover_revision_edit = QLineEdit(str(self._cover_settings.get("revision", "")), page)
+        self.cover_revision_edit.editingFinished.connect(self._normalize_cover_revision)
+        self._normalize_cover_revision()
+        form.addWidget(QLabel("Revisão", page), 2, 2)
+        form.addWidget(self.cover_revision_edit, 2, 3)
+        self.cover_date_edit = QLineEdit(str(self._cover_settings.get("date", "")), page)
+        self.cover_date_edit.setPlaceholderText("dd/mm/aaaa")
+        from PySide6.QtCore import QRegularExpression
+        from PySide6.QtGui import QRegularExpressionValidator
+
+        self.cover_date_edit.setValidator(QRegularExpressionValidator(
+            QRegularExpression(r"(?:[0-9]{2}/[0-9]{2}/[0-9]{4})?"), self.cover_date_edit,
+        ))
+        form.addWidget(QLabel("Data", page), 2, 0)
+        form.addWidget(self.cover_date_edit, 2, 1)
         identity_row = QHBoxLayout()
         self._identity_path = str(self._cover_settings.get(
             "visual_identity_path", self._project_settings.get("visual_identity_path", "")
@@ -3994,18 +4402,23 @@ class MemorialSettingsDialog(QDialog):
         attach_button.setToolTip("Importar imagem")
         attach_button.clicked.connect(self._attach_identity_image)
         identity_row.addWidget(attach_button)
-        form.addRow("Identidade visual", identity_row)
+        form.addWidget(QLabel("Identidade", page), 3, 0)
+        form.addLayout(identity_row, 3, 1, 1, 3)
         self.identity_preview = QLabel(page)
         self.identity_preview.setFixedHeight(90)
         self.identity_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.identity_preview.setStyleSheet(
             "background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px;"
         )
-        form.addRow("", self.identity_preview)
+        form.addWidget(self.identity_preview, 4, 1, 1, 3)
         self._refresh_identity_preview()
         layout.addLayout(form)
         layout.addStretch(1)
         return page
+
+    def _normalize_cover_revision(self) -> None:
+        if self.cover_revision_edit.text().strip() == "0":
+            self.cover_revision_edit.setText("Emissão inicial")
 
     def _attach_identity_image(self) -> None:
         path, _selected_filter = QFileDialog.getOpenFileName(
@@ -4036,14 +4449,44 @@ class MemorialSettingsDialog(QDialog):
             ))
 
     def _save(self) -> None:
+        self._normalize_cover_revision()
+        geometry_scene_views = {
+            name: {
+                "enabled": controls["enabled"].isChecked(),
+                "direction_modes": {key: selector.currentData() for key, selector in controls["modes"].items()},
+                "views": [key for key, check in controls["views"].items() if check.isChecked()],
+            }
+            for name, controls in self.geometry_scene_controls.items()
+        }
+        if not any(settings["enabled"] for settings in geometry_scene_views.values()) and not any(
+            check.isChecked() for check in self.geometry_annex_checks.values()
+        ):
+            QMessageBox.warning(self, "Geometria", "Selecione pelo menos um anexo ou uma vista de visibilidade.")
+            return
+        for name, settings in geometry_scene_views.items():
+            if settings["enabled"] and not settings["views"]:
+                QMessageBox.warning(self, "Vistas da geometria", f"Selecione pelo menos uma direção para {name}.")
+                return
+        cover_date = self.cover_date_edit.text().strip()
+        if cover_date:
+            try:
+                if not self.cover_date_edit.hasAcceptableInput():
+                    raise ValueError
+                day, month, year = map(int, cover_date.split("/"))
+                date(year, month, day)
+            except ValueError:
+                QMessageBox.warning(self, "Data inválida", "Informe uma data válida no formato dd/mm/aaaa.")
+                self.cover_date_edit.setFocus()
+                return
         self._project_settings.update({
             "client": self.client_edit.text().strip(),
             "work": self.work_edit.text().strip(),
             "address": self.address_edit.text().strip(),
             "responsible": self.responsible_edit.text().strip(),
             "crea": self.crea_edit.text().strip(),
+            "crea_state": self.crea_state_selector.currentText(),
         })
-        for key in ("work", "client", "author", "crea", "address"):
+        for key in ("work", "client", "author", "crea", "crea_state", "address"):
             self._cover_settings.pop(key, None)
         self._cover_settings.pop("visual_identity_height_cm", None)
         self._cover_settings.pop("visual_identity_width_cm", None)
@@ -4053,6 +4496,18 @@ class MemorialSettingsDialog(QDialog):
             "model_mode": self.cover_model_selector.currentData() or "analytic",
             "model_mode_version": 1,
             "direction": self.cover_direction_selector.currentData() or "ISO-SE",
+            "revision": self.cover_revision_edit.text().strip(),
+            "date": cover_date,
+            "object_purpose": self.object_purpose_selector.currentData(),
+            "object_exclusions": self.object_exclusions_edit.toPlainText().strip(),
+            "object_custom_text": self._object_custom_text,
+            "description_text": self.description_edit.toPlainText().strip(),
+            "description_custom_text": self._description_custom_text,
+            "references_overrides": dict(self._references_overrides),
+            "references_custom_text": self._references_custom_text,
+            "geometry_scene_views": geometry_scene_views,
+            "geometry_annexes": {key: check.isChecked() for key, check in self.geometry_annex_checks.items()},
+            **{key: check.isChecked() for key, check in self.object_checks.items()},
         })
         self.result_project_settings = self._project_settings
         self.result_cover_settings = self._cover_settings
@@ -4206,8 +4661,8 @@ class ProjectSheetSettingsDialog(QDialog):
         form.addRow("Endereço", self.address_edit)
         self.responsible_edit = QLineEdit(str(self._project_settings.get("responsible", "")), page)
         form.addRow("Responsável", self.responsible_edit)
-        self.crea_edit = QLineEdit(str(self._project_settings.get("crea", "")), page)
-        form.addRow("CREA", self.crea_edit)
+        crea_row, self.crea_state_selector, self.crea_edit = _crea_input_row(page, self._project_settings)
+        form.addRow("CREA", crea_row)
         layout.addLayout(form)
         identity_row = QHBoxLayout()
         self.identity_path_label = QLabel(self._identity_file_label(), page)
@@ -5216,6 +5671,7 @@ class ProjectSheetSettingsDialog(QDialog):
             "address": self.address_edit.text().strip(),
             "responsible": self.responsible_edit.text().strip(),
             "crea": self.crea_edit.text().strip(),
+            "crea_state": self.crea_state_selector.currentText(),
             "title_block_property_text_height_mm": self.property_text_height_spin.value(),
             "title_block_value_text_height_mm": self.value_text_height_spin.value(),
             "view_name_text_height_mm": self.view_name_text_height_spin.value(),

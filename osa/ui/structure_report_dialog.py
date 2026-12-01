@@ -145,6 +145,7 @@ class StructureReportDialog(QDialog):
             location=self.location_input.text().strip(),
             author=self.author_input.text().strip(),
             revision=self.revision_input.text().strip() or "0",
+            cover_revision=self.revision_input.text().strip(),
             model_file=self.model_path.name if self.model_path else "",
             deformed_combinations=combinations[:MAX_DEFORMED_FIGURES],
             deformation_scale=self.scale_input.value() or None,

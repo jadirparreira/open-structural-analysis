@@ -53,6 +53,51 @@ def open_pdf(path):
     return document
 
 
+def test_crea_state_is_shared_between_memorial_and_project_settings(sheet, tmp_path):
+    from osa.ui.dialogs import MemorialSettingsDialog, ProjectSheetSettingsDialog
+    from osa.model import StructuralModel
+    from osa.reports.structure_report import ReportOptions, StructureReportBuilder
+
+    _app, _window, workspace = sheet
+    memorial = MemorialSettingsDialog({}, {})
+    assert memorial.crea_state_selector.currentText() == "SP"
+    assert memorial.crea_state_selector.count() == 27
+    memorial.crea_state_selector.setCurrentText("MG")
+    memorial.crea_edit.setText("123456")
+    memorial._save()
+    project = ProjectSheetSettingsDialog(
+        workspace._sheet_name, workspace._settings, memorial.result_project_settings, 1,
+    )
+    assert project.crea_state_selector.currentText() == "MG"
+    assert project.crea_edit.text() == "123456"
+    project.crea_state_selector.setCurrentText("RJ")
+    project._save()
+    reopened = MemorialSettingsDialog(project.result_project_settings, {})
+    assert reopened.crea_state_selector.currentText() == "RJ"
+    assert reopened.crea_edit.text() == "123456"
+    cover = StructureReportBuilder(
+        StructuralModel(), ReportOptions(crea="123456", crea_state="RJ"),
+    )._title_page(tmp_path)
+    assert "CREA-RJ: 123456" in cover
+    memorial.close()
+    project.close()
+    reopened.close()
+
+
+@pytest.mark.parametrize("state", [None, "MG"])
+def test_title_block_pdf_uses_crea_state(sheet, tmp_path, state):
+    _app, _window, workspace = sheet
+    workspace._project_settings["crea"] = "123456"
+    if state is None:
+        workspace._project_settings.pop("crea_state", None)
+    else:
+        workspace._project_settings["crea_state"] = state
+    path = tmp_path / "crea.pdf"
+    export_sheet_pdf(workspace, path)
+    document = open_pdf(path)
+    assert_pdf_contains_text(document, path, f"CREA-{state or 'SP'}", "123456")
+
+
 def test_vector_pdf_contains_drawing_text_tables_and_preserves_live_state(sheet, tmp_path):
     app, _window, workspace = sheet
     views = copy.deepcopy(workspace._sheet_views)

@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 
+from .table_pagination import LONGTABLE_PAGINATION_PREAMBLE
+
 # Ordem de preferência dos compiladores. O pdflatex é o mais comum e não
 # depende de fontes do sistema; o tectonic baixa os pacotes sozinho.
 _ENGINES = ("pdflatex", "lualatex", "xelatex", "tectonic")
@@ -189,7 +191,7 @@ def preamble(style: DocumentStyle) -> str:
 \rhead{{\small Página \thepage\ de \pageref{{LastPage}}}}
 \lfoot{{\footnotesize {style.footer_left}}}
 \rfoot{{\footnotesize {tex_escape(style.footer_right)}}}
-"""
+""" + LONGTABLE_PAGINATION_PREAMBLE
 
 
 def bundled_tectonic() -> Path | None:
@@ -227,7 +229,7 @@ class LatexCompilationError(RuntimeError):
 
 
 def compile_latex(tex_path: str | Path, engine: str | None = None, timeout: float = 240.0) -> Path:
-    """Compila o ``.tex`` (duas passagens para sumário e total de páginas)."""
+    """Compila o documento até estabilizar referências e partes das tabelas."""
     tex_path = Path(tex_path)
     engine = engine or find_latex_engine()
     if engine is None:
@@ -238,9 +240,11 @@ def compile_latex(tex_path: str | Path, engine: str | None = None, timeout: floa
         commands = [[executable, "--keep-logs", tex_path.name]]
     else:
         command = [executable, "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", tex_path.name]
-        commands = [command, command]
+        commands = [command] * 5
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    for command in commands:
+    auxiliary = tex_path.with_suffix(".aux")
+    for pass_index, command in enumerate(commands):
+        previous_auxiliary = auxiliary.read_bytes() if auxiliary.is_file() else None
         try:
             completed = subprocess.run(
                 command,
@@ -265,6 +269,9 @@ def compile_latex(tex_path: str | Path, engine: str | None = None, timeout: floa
                 if name == "tectonic" else ""
             )
             raise LatexCompilationError(f"{name} terminou com erro.\n\n{tail}{hint}")
+        if name != "tectonic" and pass_index >= 1 and auxiliary.is_file():
+            if auxiliary.read_bytes() == previous_auxiliary:
+                break
     pdf = tex_path.with_suffix(".pdf")
     if not pdf.is_file():
         raise LatexCompilationError(f"{name} não gerou o arquivo {pdf.name}.")
