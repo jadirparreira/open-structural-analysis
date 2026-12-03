@@ -967,6 +967,8 @@ class MainWindow(QMainWindow):
             tuple(id(result) for result in getattr(self.model, "verification_results", ())),
             self.current_path.name if self.current_path else "",
             tuple(sorted(self._memorial_cover_settings.items())),
+            self.model.selected_action_group,
+            self.selected_analysis_combination,
             tuple(str(self.project_sheets_palette._project_settings.get(field, ""))
                   for field in ("work", "client", "address", "responsible", "crea", "crea_state")),
         )
@@ -990,10 +992,7 @@ class MainWindow(QMainWindow):
         self.structure_report_preview.show_message("Preparando a visualização do memorial…")
         self._memorial_loading_title.setText("Preparando memorial geral…")
         self._memorial_loading_description.setText("Gerando a visualização inicial do laudo.")
-        self._memorial_loading_overlay.adjustSize()
-        self._memorial_loading_overlay.move(
-            self.geometry().center() - self._memorial_loading_overlay.rect().center()
-        )
+        self._resize_memorial_loading_overlay()
         self._memorial_loading_overlay.show()
         self._memorial_loading_overlay.raise_()
 
@@ -1009,6 +1008,7 @@ class MainWindow(QMainWindow):
                 "crea": self.project_sheets_palette._project_settings.get("crea", ""),
                 "crea_state": self.project_sheets_palette._project_settings.get("crea_state", "SP"),
                 "address": self.project_sheets_palette._project_settings.get("address", ""),
+                "actions_active_combination": self.selected_analysis_combination,
             },
         )
         worker.moveToThread(thread)
@@ -1027,6 +1027,7 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _structure_report_preview_stage(self, message: str) -> None:
         self._memorial_loading_description.setText(message)
+        self._resize_memorial_loading_overlay()
 
     @Slot(object, str)
     def _structure_report_preview_ready(self, temporary_directory, pdf_path: str) -> None:
@@ -1073,6 +1074,22 @@ class MainWindow(QMainWindow):
         ):
             QTimer.singleShot(0, self._ensure_structure_report_preview)
 
+    def _resize_memorial_loading_overlay(self) -> None:
+        overlay = self._memorial_loading_overlay
+        layout = overlay.layout()
+        margins = layout.contentsMargins()
+        text_width = overlay.width() - margins.left() - margins.right()
+        for label, minimum_lines in ((self._memorial_loading_title, 1), (self._memorial_loading_description, 2)):
+            label.ensurePolished()
+            label.setMinimumHeight(0)
+            label.setMaximumHeight(16777215)
+            height = max(label.heightForWidth(text_width), minimum_lines * label.fontMetrics().lineSpacing())
+            label.setFixedHeight(height + 4)
+        layout.invalidate()
+        layout.activate()
+        overlay.setFixedHeight(layout.sizeHint().height())
+        overlay.move(self.geometry().center() - overlay.rect().center())
+
     def _create_memorial_loading_overlay(self) -> None:
         overlay = _ProjectLoadingDialog(self)
         overlay.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -1087,12 +1104,15 @@ class MainWindow(QMainWindow):
         layout.setSpacing(14)
         title = QLabel("Preparando memorial geral…", overlay)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setStyleSheet("font-size: 17px; font-weight: 600; color: #24292f; border: 0;")
         self._memorial_loading_title = title
         description = QLabel("Gerando a visualização inicial do laudo.", overlay)
         description.setAlignment(Qt.AlignmentFlag.AlignCenter)
         description.setStyleSheet("font-size: 13px; color: #57606a; border: 0;")
         description.setWordWrap(True)
+        description.setTextFormat(Qt.TextFormat.PlainText)
         self._memorial_loading_description = description
         layout.addWidget(title)
         layout.addWidget(description)
@@ -1100,6 +1120,7 @@ class MainWindow(QMainWindow):
         overlay.setFixedWidth(400)
         overlay.hide()
         self._memorial_loading_overlay = overlay
+        self._resize_memorial_loading_overlay()
 
     def set_detailing_project_mode(self, active: bool) -> None:
         """Switch between the detailing model and its blank project sheet view."""
@@ -8587,6 +8608,8 @@ class MainWindow(QMainWindow):
             self.action_service.has_selfweight(self.selected_action_name or "")
         )
         self.scene.set_active_load_case(self.selected_action_name)
+        if hasattr(self, "analysis_top_palette"):
+            self.refresh_analysis_palette()
         if hasattr(self, "properties"):
             self.refresh_selected_property_panel(self.palette.active_group)
 
@@ -8596,7 +8619,7 @@ class MainWindow(QMainWindow):
         self.refresh_analysis_palette()
 
     def refresh_analysis_palette(self) -> None:
-        names = tuple(result.load_reference for result in ResultService(self.model).current())
+        names = tuple(result.load_reference for result in ResultService(self.model).active_group())
         self.verification_top_palette.verify_button.setEnabled(bool(names))
         if not names:
             # Editing the model invalidates every analysis result.  Clear the
@@ -8852,8 +8875,9 @@ class MainWindow(QMainWindow):
     def _apply_mcp_analysis_display(self, state: dict) -> None:
         palette = self.analysis_top_palette
         self.selected_analysis_combination = state['selected_combination']
-        palette.set_combinations(tuple(r.load_reference for r in self.model.analysis_results),
+        palette.set_combinations(tuple(r.load_reference for r in ResultService(self.model).active_group()),
                                  self.selected_analysis_combination)
+        self.selected_analysis_combination = palette.combination_selector.currentText() or None
         palette.select_diagram(state['selected_diagram'], state['result_kind'])
         self.selected_analysis_diagram = state['selected_diagram']
         self.scene.set_analysis_result_kind(state['result_kind'], state['selected_diagram'])
@@ -8870,9 +8894,10 @@ class MainWindow(QMainWindow):
         self.selected_analysis_combination = combination or None
         self.selected_analysis_diagram = diagram or "Normal"
         self.analysis_top_palette.set_combinations(
-            tuple(result.load_reference for result in self.model.analysis_results),
+            tuple(result.load_reference for result in ResultService(self.model).active_group()),
             self.selected_analysis_combination,
         )
+        self.selected_analysis_combination = self.analysis_top_palette.combination_selector.currentText() or None
         self.analysis_top_palette.select_diagram(self.selected_analysis_diagram)
         self._sync_analysis_result()
 

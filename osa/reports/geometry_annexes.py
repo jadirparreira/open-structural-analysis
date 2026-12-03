@@ -6,13 +6,15 @@ from .geometry_options import GEOMETRY_ANNEXES
 from .latex import tex_escape
 
 
-def _table(title, headers, columns, rows, note=""):
+def _table(title, headers, columns, rows, note="", *, include_heading=True):
     if not rows:
         return ""
     heading = " & ".join(tex_escape(label) for label in headers) + r"\\"
     body = "\n".join(" & ".join(tex_escape(value) for value in row) + r"\\" for row in rows)
+    # Keep the explanation, caption and first result rows together at page breaks.
+    reserve = r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<6cm\relax\newpage\fi" + "\n" if not include_heading else ""
     return (
-        f"\\subsection{{{tex_escape(title)}}}\n"
+        reserve + (f"\\subsection{{{tex_escape(title)}}}\n" if include_heading else "")
         + (tex_escape(note) + "\n" if note else "")
         + "{\\small\n"
         "\\setlength{\\tabcolsep}{4pt}\n"
@@ -82,7 +84,7 @@ def geometry_annexes(model, enabled=None):
     enabled = enabled or {}
     output = []
     for key, title in GEOMETRY_ANNEXES:
-        if not enabled.get(key, True):
+        if not enabled.get(key, False):
             continue
         rows = []
         note = ""

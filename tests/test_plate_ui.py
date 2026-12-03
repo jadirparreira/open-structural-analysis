@@ -658,7 +658,7 @@ def test_plate_edge_selector_unavailable_when_all_edges_have_bars(window):
 
 
 def test_analysis_family_switch_renders_only_selected_family_in_deformation(window):
-    from osa.domain import AnalysisResult
+    from osa.domain import AnalysisResult, LoadCombination
 
     model, scene = window.model, window.scene
     model.add_plate(((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)))
@@ -673,6 +673,7 @@ def test_analysis_family_switch_renders_only_selected_family_in_deformation(wind
         )}},
         plate_results={"P1": {"nodes": nodes, "elements": {"Q1": {"nodes": tuple(nodes)}}}},
     )]
+    model.load_combinations["Result"] = LoadCombination("Result", action_group=model.selected_action_group)
     window.refresh_analysis_palette()
     scene.set_analysis_visible(True)
     palette = window.analysis_top_palette
@@ -695,7 +696,7 @@ def test_analysis_family_switch_renders_only_selected_family_in_deformation(wind
 
 
 def test_plate_components_have_matching_contours_point_values_and_units(window):
-    from osa.domain import AnalysisResult
+    from osa.domain import AnalysisResult, LoadCombination
 
     model, scene = window.model, window.scene
     model.add_plate(((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)))
@@ -707,6 +708,7 @@ def test_plate_components_have_matching_contours_point_values_and_units(window):
                "shear": [44, 55], "membrane": [66, 77, 88]}
     plate_result = {"nodes": nodes, "elements": {"Q1": element}}
     model.analysis_results = [AnalysisResult(model.revision, "Result", plate_results={"P1": plate_result})]
+    model.load_combinations["Result"] = LoadCombination("Result", action_group=model.selected_action_group)
     window.refresh_analysis_palette()
     scene.set_analysis_visible(True)
     palette = window.analysis_top_palette

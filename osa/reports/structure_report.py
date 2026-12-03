@@ -14,16 +14,18 @@ import shutil
 from copy import copy
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
 import numpy as np
 from osa.domain.scene_views import visible_node_names
 
-from . import figures
+from . import figures, result_figures
 from .geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS
 from .geometry_annexes import geometry_annexes
+from .action_options import action_model_view, action_scene_settings
+from .action_figures import render_action_model
 from .table_pagination import paginate_longtables
 from .memorial_text import object_paragraphs
 from .memorial_description import DESCRIPTION_CATEGORIES, PLATE_CATEGORIES, description_text
@@ -34,7 +36,6 @@ from .latex import (
     compile_latex,
     find_latex_engine,
     number,
-    percent,
     preamble,
     tex_escape,
     unit,
@@ -44,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 LIMIT_STATE_LABELS = {"ELU": "ELU", "ELS": "ELS", "CAR": "Característica"}
 MAX_DEFORMED_FIGURES = 8
-_GRAVITY = 9.80665
 
 
 @dataclass
@@ -71,6 +71,7 @@ class ReportOptions:
     object_show_software: bool = True
     object_exclusions: str = ""
     object_custom_text: str | None = None
+    conclusions_text: str = ""
     description_text: str = ""
     description_custom_text: str | None = None
     geometry_model_mode: str = "analytic"
@@ -81,7 +82,18 @@ class ReportOptions:
     issue_date: date = field(default_factory=date.today)
     model_file: str = ""
     deformed_combinations: tuple[str, ...] | None = None
-    deformation_scale: float | None = None
+    deformation_scale: float | None = 50.0
+    results_scene_views: dict[str, dict] = field(default_factory=dict)
+    results_bar_diagrams: dict[str, bool] = field(default_factory=dict)
+    results_plate_diagrams: dict[str, bool] = field(default_factory=dict)
+    results_show_deformation: bool = True
+    results_show_undeformed: bool = True
+    results_show_max_displacement: bool = True
+    results_show_tables: bool = False
+    actions_scene_views: dict[str, bool] = field(default_factory=dict)
+    actions_scene_labels: dict[str, bool] = field(default_factory=dict)
+    actions_show_tables: bool = False
+    actions_active_combination: str | None = None
     standards: tuple[str, ...] | None = None
     references_overrides: dict[str, bool] = field(default_factory=dict)
     references_custom_text: str | None = None
@@ -111,10 +123,6 @@ def _math_number(value: float, decimals: int = 2) -> str:
 def profile_label(bar) -> str:
     """Nome curto do perfil (ex.: ``W 250 x 44.8``); a família só aparece quando não há perfil."""
     return (bar.profile or bar.section or "Sem seção").strip()
-
-
-def _bar_material(model, bar) -> tuple[float, ...]:
-    return tuple(model.materials.get(bar.material, ()) or getattr(bar, "material_values", ()))
 
 
 def _member_status(model) -> dict[str, str]:
@@ -185,7 +193,8 @@ class StructureReportBuilder:
 
     def deformed_combinations(self) -> tuple[str, ...]:
         if self.options.deformed_combinations is not None:
-            return tuple(name for name in self.options.deformed_combinations if name in self.results)
+            eligible = set(_service_combinations(self.model))
+            return tuple(name for name in self.options.deformed_combinations if name in eligible)
         return default_deformed_combinations(self.model)
 
     def _profiles(self) -> dict[tuple[str, str], list]:
@@ -199,17 +208,6 @@ class StructureReportBuilder:
         if start is None or end is None:
             return 0.0
         return float(np.linalg.norm(np.subtract((end.x, end.y, end.z), (start.x, start.y, start.z))))
-
-    def _mass_per_meter(self, bar) -> float | None:
-        from osa.sections.properties import calculate_section_properties
-
-        values = _bar_material(self.model, bar)
-        density = values[3] * 1000.0 / _GRAVITY if len(values) > 3 and values[3] else 7850.0
-        try:
-            return calculate_section_properties(bar.section, bar.geometry_dict(), density).mass_kg_m
-        except (KeyError, TypeError, ValueError, ArithmeticError):
-            logger.debug("Sem massa linear para a barra %s (%s).", bar.name, bar.profile)
-            return None
 
     # ------------------------------------------------------------- documento
     def build(self, folder: str | Path, progress: Callable[[str], None] | None = None) -> Path:
@@ -228,9 +226,9 @@ class StructureReportBuilder:
         parts.append(self._standards_section())
         parts.append(self._materials_section())
         parts.append(self._criteria_section())
-        parts.append(self._actions_section())
+        parts.append(self._actions_section(figure_folder, notify))
         notify("Gerando resultados")
-        parts.append(self._deformed_section(figure_folder))
+        parts.append(self._results_section(figure_folder, notify))
         parts.append(self._ultimate_section())
         parts.append(self._service_section())
         parts.append(self._quantities_section())
@@ -448,7 +446,7 @@ class StructureReportBuilder:
             )
         return "\n\n".join(parts) + "\n"
 
-    def _actions_section(self) -> str:
+    def _actions_section(self, figure_folder: Path | None = None, progress=None) -> str:
         from osa.services.action_service import ActionService
 
         model = self.model
@@ -462,44 +460,139 @@ class StructureReportBuilder:
             f"{counts.get(item.name, 0) + counts.get(item.abbreviation, 0)}\\\\"
             for item in definitions
         ]
-        parts = [
-            "\\section{Ações e combinações}",
-            "As ações e combinações apresentadas correspondem ao grupo de ações selecionado no modelo. "
-            "Sua composição define os cenários de carregamento utilizados na avaliação da resposta estrutural.",
-            "\\subsection{Ações consideradas}",
-        ]
-        if rows:
+        action_diagrams = self._action_model_sections(figure_folder, progress)
+        if not self.options.actions_show_tables and not action_diagrams:
+            return ""
+        parts = ["\\section{Ações e combinações}"]
+        if self.options.actions_show_tables or action_diagrams:
             parts.append(
-                "\\begin{table}[H]\\centering\\small\n"
-                f"\\caption{{Ações do grupo {tex_escape(group.name)}}}\n"
-                "\\begin{tabular}{llr}\n\\toprule\nSigla & Descrição & Cargas aplicadas\\\\\n\\midrule\n"
-                + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n\\end{table}"
+                "As ações e combinações apresentadas correspondem ao grupo de ações selecionado no modelo. "
+                "Sua composição define os cenários de carregamento utilizados na avaliação da resposta estrutural."
             )
-        else:
-            parts.append("Nenhuma ação cadastrada no modelo.")
-        parts.append("\\subsection{Combinações}")
-        combinations = [item for item in model.load_combinations.values()
-                        if group is not None and item.action_group in (None, group.name)]
-        if not combinations:
-            parts.append("Nenhuma combinação cadastrada para o grupo de ações selecionado.")
-            return "\n".join(parts) + "\n"
-        parts.append(
-            "As expressões das combinações são apresentadas com os fatores "
-            "$\\gamma$, $\\psi_0$ e $\\psi_1$/$\\psi_2$ já multiplicados:\n"
-            "\\[F_d = \\sum \\gamma_{g} F_{G,k} + \\gamma_{q1} F_{Q1,k} + \\sum \\gamma_{qj}\\, \\psi_{0j} F_{Qj,k}\\]"
-        )
-        rows = [
-            f"{tex_escape(item.name)} & {LIMIT_STATE_LABELS.get(item.limit_state, tex_escape(item.limit_state))} & "
-            f"{combination_expression(model, item)}\\\\"
-            for item in combinations
-        ]
-        parts.append(
-            "{\\small\n\\begin{longtable}{llp{0.62\\textwidth}}\n"
-            "\\caption{Combinações de ações}\\\\\n\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endfirsthead\n"
-            "\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endhead\n"
-            "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
-        )
+        if self.options.actions_show_tables:
+            parts.append("\\subsection{Ações consideradas}")
+            if rows:
+                parts.append(
+                    "\\begin{table}[H]\\centering\\small\n"
+                    f"\\caption{{Ações do grupo {tex_escape(group.name)}}}\n"
+                    "\\begin{tabular}{llr}\n\\toprule\nSigla & Descrição & Cargas aplicadas\\\\\n\\midrule\n"
+                    + "\n".join(rows) + "\n\\bottomrule\n\\end{tabular}\n\\end{table}"
+                )
+            else:
+                parts.append("Nenhuma ação cadastrada no modelo.")
+        parts.extend(action_diagrams)
+        if self.options.actions_show_tables:
+            parts.append("\\subsection{Combinações}")
+            combinations = [item for item in model.load_combinations.values()
+                            if group is not None and item.action_group in (None, group.name)]
+            if not combinations:
+                parts.append("Nenhuma combinação cadastrada para o grupo de ações selecionado.")
+            else:
+                parts.append(
+                    "As expressões das combinações são apresentadas com os fatores "
+                    "$\\gamma$, $\\psi_0$ e $\\psi_1$/$\\psi_2$ já multiplicados:\n"
+                    "\\[F_d = \\sum \\gamma_{g} F_{G,k} + \\gamma_{q1} F_{Q1,k} + \\sum \\gamma_{qj}\\, \\psi_{0j} F_{Qj,k}\\]"
+                )
+                rows = [
+                    f"{tex_escape(item.name)} & {LIMIT_STATE_LABELS.get(item.limit_state, tex_escape(item.limit_state))} & "
+                    f"{combination_expression(model, item)}\\\\"
+                    for item in combinations
+                ]
+                parts.append(
+                    "{\\small\n\\begin{longtable}{llp{0.62\\textwidth}}\n"
+                    "\\caption{Combinações de ações}\\\\\n\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endfirsthead\n"
+                    "\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endhead\n"
+                    "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
+                )
         return "\n".join(parts) + "\n"
+
+    def _action_model_sections(self, figure_folder: Path | None, progress=None) -> list[str]:
+        from osa.services.action_service import ActionService
+
+        if figure_folder is None or not (self.model.bars or getattr(self.model, "plates", {})):
+            return []
+        service = ActionService(self.model)
+        combination = self.model.load_combinations.get(self.options.actions_active_combination or "")
+        eligible = [
+            item for item in self.model.load_combinations.values()
+            if item.action_group in (None, self.model.selected_action_group)
+        ]
+        if combination not in eligible:
+            analyzed = {result.load_reference for result in getattr(self.model, "analysis_results", ())}
+            combination = next((item for item in eligible if item.name in analyzed), None)
+        if combination is None and eligible:
+            combination = eligible[0]
+        if combination is None:
+            return []
+        group = self.model.action_groups.get(combination.action_group or "")
+        if group is None:
+            group = service.templates().get(combination.action_group or self.model.selected_action_group)
+        if group is None:
+            return []
+        view_settings = action_scene_settings(
+            self.model, {"actions_scene_views": self.options.actions_scene_views},
+        )
+        enabled_views = [name for name, enabled in view_settings.items() if enabled]
+        if not enabled_views:
+            return []
+
+        parts = [
+            "\\subsection{Modelo analítico para a combinação ativa}",
+            f"Combinação considerada: {tex_escape(combination.name)} "
+            f"({combination_expression(self.model, combination)}).",
+        ]
+        if self.options.results_show_tables and getattr(self.model, "analysis_results", ()):
+            parts.append(
+                "Os esforços resultantes por elemento são apresentados nos anexos "
+                "\\emph{Resultados resumidos de barras} e "
+                "\\emph{Resultados resumidos de placas}."
+            )
+        terms = combination_terms(self.model, combination)
+        definitions = {item.abbreviation: item for item in group.actions}
+        definitions.update({item.name: item for item in group.actions})
+        for action_index, (action_key, factor) in enumerate(terms, start=1):
+            if abs(factor) <= 1e-12:
+                continue
+            definition = definitions.get(action_key)
+            if definition is None:
+                continue
+            case_names = {definition.name, definition.abbreviation}
+            grouped_actions = {
+                action_name: action for action_name, action in self.model.actions.items()
+                if action.load_case in case_names
+            }
+            if not grouped_actions:
+                continue
+            parts.append(f"\\subsubsection{{{tex_escape(definition.name)}}}")
+            for view_index, view_name in enumerate(enabled_views, start=1):
+                visible_model = action_model_view(self.model, view_name)
+                visible_model.actions = {
+                    action_name: action for action_name, action in grouped_actions.items()
+                    if action.target in visible_model.bars or action.target in visible_model.plates
+                    or action.target in visible_model.nodes
+                }
+                if not visible_model.actions:
+                    continue
+                stem = f"acao_{action_index:02d}_vista_{view_index:02d}"
+                path = figure_folder / f"{stem}.pdf"
+                if progress:
+                    progress(f"Gerando modelo analítico com {definition.name}: {combination.name} — {view_name}")
+                rendered = render_action_model(
+                    visible_model, path, view=figures.VIEWS["iso"],
+                    show_labels=self.options.actions_scene_labels.get(view_name, True),
+                )
+                if rendered is None:
+                    continue
+                if len(enabled_views) > 1 or view_name != "Completo":
+                    parts.append(f"\\paragraph{{Vista {tex_escape(view_name)}}}")
+                parts.append(
+                    "\\begin{figure}[H]\\centering\n"
+                    f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
+                    f"\\caption{{Modelo analítico com a ação {tex_escape(definition.name)} "
+                    f"da combinação {tex_escape(combination.name)} — vista {tex_escape(view_name)}.}}\n"
+                    "\\end{figure}"
+                )
+        return parts
 
     def _criteria_section(self) -> str:
         elements = []
@@ -514,168 +607,134 @@ class StructureReportBuilder:
             " A resposta do conjunto é obtida a partir das propriedades dos materiais e das seções, "
             "das condições de apoio e das vinculações definidas no modelo, incluindo as liberações "
             "e as rigidezes de ligação atribuídas aos elementos.",
-            "As verificações apresentadas avaliam a resistência e a estabilidade conforme os critérios "
-            "das normas brasileiras aplicáveis, considerando os esforços das combinações de estado-limite "
-            "último e os comprimentos de cálculo adotados. A avaliação em estado-limite de serviço "
-            "considera os deslocamentos obtidos nas respectivas combinações e os limites definidos "
-            "para os elementos estruturais.",
+            "Os resultados de esforços e deslocamentos correspondem às combinações de ações apresentadas "
+            "e à idealização estrutural adotada no modelo.",
         ]
         return "\\section{Modelo e critérios de cálculo}\n" + "\n\n".join(paragraphs) + "\n"
 
-    def _ultimate_rows(self):
-        from osa.verification.elements import verification_elements
-
-        results = getattr(self.model, "verification_results", {}) or {}
-        by_profile: dict[str, dict] = {}
-        elements = []
-        for element in verification_elements(self.model):
-            result = results.get(element.key)
-            if not result:
-                continue
-            bar = self.model.bars.get(element.member_names[0])
-            if bar is None:
-                continue
-            utilization = result.get("utilization")
-            checked = result.get("status") == "checked" and utilization is not None
-            elements.append((element, result, float(utilization) if checked else None))
-            key = profile_label(bar)
-            entry = by_profile.setdefault(key, {"count": 0, "best": None, "element": None, "result": None})
-            entry["count"] += 1
-            if checked and (entry["best"] is None or float(utilization) > entry["best"]):
-                entry.update(best=float(utilization), element=element, result=result)
-        return by_profile, elements
-
     def _ultimate_section(self) -> str:
-        parts = ["\\section{Estado-limite último — ELU}"]
-        by_profile, elements = self._ultimate_rows()
-        if not elements:
-            parts.append(
-                "A verificação das barras ainda não foi executada para este modelo. "
-                "Execute o comando \\texttt{VERIFY} antes de emitir o laudo."
-            )
-            return "\n".join(parts) + "\n"
-        checked = [item for item in elements if item[2] is not None]
-        failed = [item for item in elements if self._fails(item)]
-        unchecked = len(elements) - len(checked)
-        worst = max(checked, key=lambda item: item[2], default=None)
-        if failed:
-            summary = f"Das {len(elements)} barras/elementos verificados, {len(failed)} não atendem às verificações."
-        else:
-            summary = f"Todas as {len(checked)} barras/elementos verificados atendem às verificações de resistência e estabilidade."
-        if worst is not None:
-            summary += (
-                f" O maior aproveitamento é $\\eta = {_math_number(worst[2] * 100.0, 1)}\\,\\%$, "
-                f"no elemento {tex_escape(worst[0].name)} ({tex_escape(worst[1].get('critical_check', ''))})."
-            )
-        if unchecked:
-            summary += f" {unchecked} elementos não têm rotina de verificação aplicável."
-        parts.append(summary + " A Tabela~\\ref{tab:elu} mostra o aproveitamento máximo de cada perfil.")
-        rows = []
-        for profile, entry in by_profile.items():
-            result = entry["result"] or {}
-            situation = "\\NV" if entry["best"] is None else "\\NOK" if entry["best"] > 1.0 else "\\OK"
-            rows.append(
-                f"{tex_escape(profile)} & {entry['count']} & "
-                f"{percent(entry['best']) if entry['best'] is not None else '--'} & "
-                f"{tex_escape(entry['element'].name) if entry['element'] else '--'} & "
-                f"{tex_escape(result.get('critical_check', '--'))} & "
-                f"{tex_escape(result.get('critical_combination', '--'))} & {situation}\\\\"
-            )
-        parts.append(
-            "{\\small\\setlength{\\tabcolsep}{4pt}\n"
-            "\\begin{longtable}{@{}>{\\raggedright\\arraybackslash}p{0.2\\textwidth}rrl"
-            ">{\\raggedright\\arraybackslash}p{0.2\\textwidth}lc@{}}\n"
-            "\\caption{Aproveitamento máximo ($\\eta$) por perfil -- combinações últimas}\\label{tab:elu}\\\\\n"
-            "\\toprule\nPerfil & Elem. & $\\eta_{\\max}$ & Crítico & Verificação & Combinação & Situação\\\\\n"
-            "\\midrule\n\\endfirsthead\n\\toprule\nPerfil & Elem. & $\\eta_{\\max}$ & Crítico & Verificação & "
-            "Combinação & Situação\\\\\n\\midrule\n\\endhead\n\\bottomrule\n\\endfoot\n"
-            + "\n".join(rows) + "\n\\end{longtable}\n}"
-        )
-        if failed:
-            failed_rows = [
-                f"{tex_escape(element.name)} & {tex_escape(', '.join(element.member_names))} & "
-                f"{percent(utilization) if utilization is not None else '--'} & "
-                f"{tex_escape(result.get('critical_check', '--'))} & {tex_escape(result.get('critical_combination', '--'))}\\\\"
-                for element, result, utilization in sorted(failed, key=lambda item: -(item[2] or 0.0))
-            ]
-            parts.append(
-                "{\\small\n\\begin{longtable}{lp{0.25\\textwidth}rp{0.22\\textwidth}l}\n"
-                "\\caption{Elementos que não atendem ao ELU}\\\\\n\\toprule\n"
-                "Elemento & Barras & $\\eta$ & Verificação & Combinação\\\\\n\\midrule\n\\endfirsthead\n"
-                "\\toprule\nElemento & Barras & $\\eta$ & Verificação & Combinação\\\\\n\\midrule\n\\endhead\n"
-                "\\bottomrule\n\\endfoot\n" + "\n".join(failed_rows) + "\n\\end{longtable}\n}"
-            )
-        return "\n".join(parts) + "\n"
-
-    @staticmethod
-    def _fails(item) -> bool:
-        _element, result, utilization = item
-        return bool(result.get("has_rejected_check")) or (utilization is not None and utilization > 1.0)
-
-    def _service_combinations(self) -> list:
-        combinations = [item for item in self.model.load_combinations.values() if item.name in self.results]
-        service = [item for item in combinations if item.limit_state == "ELS"]
-        return service or [item for item in combinations if item.limit_state == "CAR"] or combinations
+        return "\\section{Estado-limite último — ELU}\nNão disponível nesta versão.\n"
 
     def _service_section(self) -> str:
-        parts = [
-            "\\section{Estado-limite de serviço — ELS}",
-            "\\subsection{Critérios}\\label{sec:els-criterios}",
-            (
-                "Limites usuais da ABNT NBR 8800 (Anexo C, Tabela C.1), a comparar com os deslocamentos abaixo:\n"
-                "\\begin{itemize}\n"
-                "  \\item vigas de piso: $L/350$; treliças e vigas de cobertura: $L/250$;\n"
-                "  \\item terças e travessas de fechamento: $L/180$;\n"
-                "  \\item galpões em geral: deslocamento horizontal do topo dos pilares em relação à base $H/300$.\n"
-                "\\end{itemize}"
-            ),
-            "\\subsection{Resultados}",
-        ]
-        combinations = self._service_combinations()
-        if not combinations:
-            parts.append("A análise ainda não foi processada; não há deslocamentos para apresentar.")
-            return "\n".join(parts) + "\n"
-        rows = []
-        for combination in combinations:
-            result = self.results[combination.name]
-            vertical = max(
-                ((abs(values.get("DZ", 0.0)), name) for name, values in result.node_results.items()), default=(0.0, "--"),
+        return "\\section{Estado-limite de serviço — ELS}\nNão disponível nesta versão.\n"
+
+    def _results_section(self, figure_folder: Path, progress=None) -> str:
+        from .result_options import result_model_view, result_scene_settings
+
+        if not getattr(self.model, "analysis_results", ()):
+            return (
+                "\\section{Resultados}\n"
+                "A análise estrutural não foi executada.\n"
             )
-            horizontal = max((
-                (float(np.hypot(values.get("DX", 0.0), values.get("DY", 0.0))), name)
-                for name, values in result.node_results.items()
-            ), default=(0.0, "--"))
-            total, location = figures.max_displacement(self.model, result)
-            rows.append(
-                f"{tex_escape(combination.name)} & {LIMIT_STATE_LABELS.get(combination.limit_state, '')} & "
-                f"{unit(vertical[0] * 1000, 'mm', 1)} ({tex_escape(vertical[1])}) & "
-                f"{unit(horizontal[0] * 1000, 'mm', 1)} ({tex_escape(horizontal[1])}) & "
-                f"{unit(total * 1000, 'mm', 1)} ({tex_escape(location or '--')})\\\\"
+
+        if not self.options.results_scene_views:
+            return self._results_section_for_view(figure_folder, progress)
+        settings = result_scene_settings(self.model, {"results_scene_views": self.options.results_scene_views})
+        enabled = [(name, values) for name, values in settings.items() if values["enabled"]]
+        builders = []
+        for name, values in enabled:
+            model = result_model_view(self.model, name)
+            if not model.bars and not model.plates:
+                continue
+            options = replace(
+                self.options, results_scene_views={},
+                results_bar_diagrams=values["results_bar_diagrams"],
+                results_plate_diagrams=values["results_plate_diagrams"],
+                results_show_deformation=values["results_show_deformation"],
+                deformation_scale=values["deformation_scale"],
             )
-        parts.append(
-            "{\\small\n\\begin{longtable}{llrrr}\n"
-            "\\caption{Deslocamentos máximos por combinação}\\label{tab:els}\\\\\n\\toprule\n"
-            "Combinação & Tipo & Vertical nodal & Horizontal nodal & Total (nós e barras)\\\\\n\\midrule\n\\endfirsthead\n"
-            "\\toprule\nCombinação & Tipo & Vertical nodal & Horizontal nodal & Total (nós e barras)\\\\\n\\midrule\n"
-            "\\endhead\n\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
-        )
-        parts.append(
-            "O deslocamento total inclui a flecha local das barras entre nós; os valores nodais permitem a "
-            "comparação direta com os limites de deslocamento horizontal e vertical da estrutura."
-        )
+            builder = StructureReportBuilder(model, options)
+            scene_index = list(settings).index(name)
+            builder._result_figure_prefix = f"vista_{scene_index + 1:02d}_" if name != "Completo" else ""
+            builder._result_view_label = name if len(enabled) > 1 or name != "Completo" else ""
+            builders.append(builder)
+        force_parts = []
+        for family in ("barras", "placas"):
+            for builder in builders:
+                body = builder._results_section_for_view(
+                    figure_folder, progress, include_deformation=False, family_filter=family,
+                ).removeprefix("\\section{Resultados}\n").strip()
+                if body:
+                    force_parts.append(body)
+        deformation_parts = [builder._deformed_section(figure_folder) for builder in builders]
+        content = "\n".join(part for part in [*force_parts, *deformation_parts] if part)
+        return "\\section{Resultados}\n" + content + "\n" if content else ""
+
+    def _results_section_for_view(
+        self, figure_folder: Path, progress=None, *, include_deformation=True, family_filter=None,
+    ) -> str:
+        bars_enabled = any(self.options.results_bar_diagrams.get(name, True) for name in result_figures.BAR_RESULT_DIAGRAMS)
+        plates_enabled = any(self.options.results_plate_diagrams.get(name, True) for name in result_figures.PLATE_RESULT_DIAGRAMS)
+        if not (bars_enabled or plates_enabled or self.options.results_show_deformation):
+            return ""
+        parts = ["\\section{Resultados}"]
+        names = _result_combinations(self.model, "ELU")
+        for family, heading, diagrams, render in (
+            ("barras", "Diagramas de barras — ELU", result_figures.BAR_RESULT_DIAGRAMS, result_figures.render_bar_diagram),
+            ("placas", "Diagramas de placas — ELU", result_figures.PLATE_RESULT_DIAGRAMS, result_figures.render_plate_diagram),
+        ):
+            if family_filter is not None and family != family_filter:
+                continue
+            selected = self.options.results_bar_diagrams if family == "barras" else self.options.results_plate_diagrams
+            family_parts = []
+            for index, name in enumerate(names, start=1):
+                result = self.results[name]
+                if not (result.member_results if family == "barras" else result.plate_results):
+                    continue
+                combination_parts = []
+                for diagram_index, diagram in enumerate(diagrams, start=1):
+                    if not selected.get(diagram, True):
+                        continue
+                    if progress:
+                        progress(f"Gerando {diagram} de {family}: {name}")
+                    path = figure_folder / f"{getattr(self, '_result_figure_prefix', '')}elu_{family}_{index:02d}_{diagram_index:02d}.pdf"
+                    info = render(self.model, result, path, diagram)
+                    if info is None:
+                        continue
+                    combination_parts.append(
+                        "\\begin{figure}[H]\\centering\n"
+                        f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
+                        f"\\caption{{{tex_escape(diagram)} de {family} — {tex_escape(name)}{self._result_view_suffix()} (ELU). "
+                        f"Mín.: {unit(info['min'], tex_escape(info['unit']), 3)}; "
+                        f"máx.: {unit(info['max'], tex_escape(info['unit']), 3)}.}}\n\\end{{figure}}"
+                    )
+                if combination_parts:
+                    prefix = f"\\subsubsection{{{tex_escape(name)}}}\n"
+                    if not family_parts:
+                        introduction = (
+                            "Os diagramas seguem os eixos locais e a convenção de sinais da análise. "
+                            + ("As faixas azuis indicam valores positivos e as vermelhas, negativos."
+                               if family == "barras" else "Os valores nodais são apresentados com média por placa.")
+                        )
+                        prefix = f"\\subsection{{{heading}{self._result_view_suffix()}}}\n{introduction}\n" + prefix
+                    family_parts.extend(_paired_result_figures(combination_parts, prefix=prefix))
+            parts.extend(family_parts)
+        if not names and ((bars_enabled and family_filter in (None, "barras"))
+                          or (plates_enabled and family_filter in (None, "placas"))):
+            parts.append("Não há resultados de combinações ELU do grupo de ações ativo para apresentar.")
+        if include_deformation:
+            parts.append(self._deformed_section(figure_folder))
         return "\n".join(parts) + "\n"
 
+    def _result_view_suffix(self) -> str:
+        name = getattr(self, "_result_view_label", "")
+        return f" --- Vista {tex_escape(name)}" if name else ""
+
     def _deformed_section(self, figure_folder: Path) -> str:
-        parts = ["\\section{Resultados}"]
+        if not self.options.results_show_deformation:
+            return ""
+        parts = [f"\\subsection{{Deformada do modelo — ELS{self._result_view_suffix()}}}"]
         names = self.deformed_combinations()
         if not names:
-            parts.append("A análise ainda não foi processada; não há deformadas para apresentar.")
+            parts.append("Não há resultados de combinações ELS do grupo de ações ativo para apresentar.")
             return "\n".join(parts) + "\n"
         rendered = []
         for index, name in enumerate(names, start=1):
-            path = figure_folder / f"deformada_{index:02d}.pdf"
+            path = figure_folder / f"{getattr(self, '_result_figure_prefix', '')}deformada_{index:02d}.pdf"
             info = figures.render_deformed_shape(
                 self.model, self.results[name], path, scale=self.options.deformation_scale,
+                show_undeformed=True,
+                show_max_displacement=True,
             )
             rendered.append((name, path, info))
         scales = {info["scale"] for _, _, info in rendered}
@@ -683,21 +742,24 @@ class StructureReportBuilder:
             f"com fator de escala {number(next(iter(scales)), 0)} nos deslocamentos" if len(scales) == 1
             else "com o fator de escala indicado em cada legenda"
         )
+        undeformed_text = "A indeformada aparece em cinza claro. "
         parts.append(
             "As figuras a seguir mostram a deformada da estrutura, geradas diretamente dos resultados da "
-            f"análise, {scale_text}. A indeformada aparece em cinza claro e a escala de cores dá o "
-            "deslocamento total de cada ponto das barras, em mm."
+            f"análise, {scale_text}. {undeformed_text}A escala de cores dá o "
+            "deslocamento total de cada ponto das barras e placas, em mm."
         )
+        view_figures = []
         for name, path, info in rendered:
             combination = self.model.load_combinations.get(name)
             expression = f" ({combination_expression(self.model, combination)})" if combination else ""
             scale = f", escala {number(info['scale'], 0)}" if len(scales) > 1 else ""
-            parts.append(
+            view_figures.append(
                 "\\begin{figure}[H]\\centering\n"
-                f"\\includegraphics[width=\\textwidth]{{fig/{path.name}}}\n"
-                f"\\caption{{Deformada para {tex_escape(name)}{expression} -- máx. "
+                f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
+                f"\\caption{{Deformada para {tex_escape(name)}{expression}{self._result_view_suffix()} -- máx. "
                 f"{unit(info['max_mm'], 'mm', 1)}{scale}}}\n\\end{{figure}}"
             )
+        parts.extend(_paired_result_figures(view_figures))
         return "\n".join(parts) + "\n"
 
     def _geometry_section(self, figure_folder: Path) -> str:
@@ -794,114 +856,157 @@ class StructureReportBuilder:
         return "\n".join(parts) + "\n"
 
     def _annexes_section(self) -> str:
-        tables = geometry_annexes(self.model, self.options.geometry_annexes)
+        from .result_annexes import result_annexes
+
+        tables = "\n".join(filter(None, (
+            geometry_annexes(self.model, self.options.geometry_annexes),
+            result_annexes(self.model) if self.options.results_show_tables else "",
+        )))
         if not tables:
             return ""
         return "\\clearpage\n\\appendix\n\\section{Anexos}\n" + tables
 
     def _quantities_section(self) -> str:
-        by_material: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0]))
-        missing = 0
-        for bar in self.model.bars.values():
-            length = self._bar_length(bar)
-            mass = self._mass_per_meter(bar)
-            entry = by_material[bar.material or "--"][profile_label(bar)]
-            entry[0] += length
-            if mass is None:
-                missing += 1
-            else:
-                entry[1] += mass * length
+        from .material_quantities import material_quantities
+
+        items = material_quantities(self.model)
         parts = ["\\section{Quantitativo de material}"]
-        if not by_material:
-            parts.append("O modelo não possui barras.")
-            return "\n".join(parts) + "\n"
-        rows = []
-        total_length = total_mass = 0.0
-        for material, profiles in sorted(by_material.items()):
-            first = True
-            subtotal_length = subtotal_mass = 0.0
-            for profile, (length, mass, _count) in sorted(profiles.items()):
-                rows.append(
-                    f"{tex_escape(material) if first else ''} & {tex_escape(profile)} & "
-                    f"{number(length, 2)} & {number(mass, 2)}\\\\"
-                )
-                first = False
-                subtotal_length += length
-                subtotal_mass += mass
-            rows.append(
-                f"\\cmidrule(l){{2-4}}\n & \\textit{{Subtotal}} & \\textit{{{number(subtotal_length, 2)}}} & "
-                f"\\textit{{{number(subtotal_mass, 2)}}}\\\\\n\\midrule"
+        if not items:
+            return parts[0] + "\nO modelo não possui barras ou placas.\n"
+        if self.model.bars:
+            parts.append(
+                "Comprimentos medidos entre nós do modelo. Para o aço, o peso é calculado pela massa linear "
+                "de cada seção; para concreto e madeira, o volume é calculado pela área da seção e pelo comprimento."
             )
-            total_length += subtotal_length
-            total_mass += subtotal_mass
-        rows[-1] = rows[-1].removesuffix("\n\\midrule")
-        rows.append(
-            f"\\midrule\n\\textbf{{Total geral}} & & \\textbf{{{number(total_length, 2)}}} & "
-            f"\\textbf{{{number(total_mass, 2)}}}\\\\"
-        )
-        parts.append(
-            "Comprimentos medidos entre nós do modelo e pesos calculados com a massa linear de cada seção.\n"
-            "{\\small\n\\begin{longtable}{llrr}\n\\caption{Comprimento e peso por perfil}\\\\\n\\toprule\n"
-            "Material & Perfil & Comprimento (m) & Peso (kg)\\\\\n\\midrule\n\\endfirsthead\n"
-            "\\toprule\nMaterial & Perfil & Comprimento (m) & Peso (kg)\\\\\n\\midrule\n\\endhead\n"
-            "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
-        )
-        coordinates = self._coordinates()
-        area = float(np.ptp(coordinates[:, 0]) * np.ptp(coordinates[:, 1])) if len(coordinates) else 0.0
-        note = (
-            f"A estrutura pesa cerca de {unit(total_mass / 1000.0, 't', 1)} para uma área em planta de "
-            f"aproximadamente {unit(area, 'm$^2$', 0)}, ou seja, $\\approx$ {unit(total_mass / area, 'kg/m$^2$', 1)}. "
-            if area > 1e-6 and total_mass > 0 else ""
-        )
-        parts.append(
-            note + "Os pesos não incluem chapas de ligação, parafusos, soldas nem acréscimo para perdas."
-            + (f" {missing} barras não têm massa linear calculável e ficaram com peso nulo." if missing else "")
-        )
+        if self.model.plates:
+            parts.append(
+                "Nas placas, a área corresponde ao contorno do elemento e o volume é calculado "
+                "pela área multiplicada pela espessura."
+            )
+        for kind, caption, heading, decimals in (
+            ("Aço", "Comprimento e peso de aço por perfil", "Peso (kg)", 2),
+            ("Concreto", "Comprimento e volume de concreto por perfil", "Volume (m$^3$)", 3),
+            ("Madeira", "Comprimento e volume de madeira por perfil", "Volume (m$^3$)", 3),
+        ):
+            selected = [item for item in items if item.kind == kind]
+            if not selected:
+                continue
+            # Reserve space for the heading and the first rows without preventing long tables from splitting.
+            parts.append(r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<6cm\relax\newpage\fi")
+            parts.append(f"\\subsection{{{kind}}}")
+            families = [
+                ("bar", "Barras", "length_m", "Comprimento (m)", caption),
+                ("plate", "Placas", "area_m2", "Área (m$^2$)",
+                 f"Área e {'peso' if kind == 'Aço' else 'volume'} de placas de {kind.lower()} por espessura"),
+            ]
+            for element_type, title, dimension_field, dimension_heading, table_caption in families:
+                elements = [item for item in selected if item.element_type == element_type]
+                if not elements:
+                    continue
+                table, missing = _material_quantity_table(
+                    elements, table_caption, heading, decimals, dimension_field, dimension_heading,
+                )
+                parts.extend([
+                    r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<5cm\relax\newpage\fi",
+                    f"\\subsubsection{{{title}}}", table,
+                ])
+                if missing:
+                    parts.append(
+                        f"{missing} elementos sem dados suficientes não foram incluídos nos totais. "
+                        "O símbolo -- indica quantidade indisponível; * indica soma parcial."
+                    )
+        unknown = sum(item.kind not in {"Aço", "Concreto", "Madeira"} for item in items)
+        if unknown:
+            parts.append(f"{unknown} elementos sem classificação de material não foram incluídos nos quantitativos.")
         return "\n".join(parts) + "\n"
 
     def _conclusions_section(self) -> str:
-        items = []
-        _by_profile, elements = self._ultimate_rows()
-        if elements:
-            failed = [item for item in elements if self._fails(item)]
-            worst = max((item[2] for item in elements if item[2] is not None), default=None)
-            if failed:
-                items.append(
-                    f"{len(failed)} elementos não atendem ao ELU e precisam ser revistos "
-                    "(ver Tabela~\\ref{tab:elu} e a lista de elementos reprovados)."
-                )
-            else:
-                items.append(
-                    "Todas as barras verificadas atendem ao ELU da ABNT NBR 8800:2024"
-                    + (f". O maior aproveitamento é {percent(worst)}." if worst is not None else ".")
-                )
-        else:
-            items.append("A verificação das barras no ELU deve ser executada antes da emissão final deste laudo.")
-        if self.results:
-            items.append(
-                "Os deslocamentos da Tabela~\\ref{tab:els} devem ser comparados aos limites da Seção~\\ref{sec:els-criterios} "
-                "conforme o uso de cada elemento."
+        text = self.options.conclusions_text.strip()
+        if not text:
+            return ""
+        return "\\section{Conclusões}\n" + tex_escape(text) + "\n"
+
+
+def _material_quantity_table(items, caption, heading, decimals, dimension_field, dimension_heading):
+    """The approved profile table, using length for bars or area for plates."""
+    grouped = defaultdict(lambda: defaultdict(list))
+    for item in items:
+        grouped[item.material][item.description].append(item)
+    rows = []
+    for material_index, (material, profiles) in enumerate(sorted(grouped.items())):
+        if material_index:
+            rows.append(r"\midrule")
+        material_items = []
+        for profile_index, (profile, members) in enumerate(sorted(profiles.items())):
+            material_items.extend(members)
+            quantities = [item.quantity for item in members if item.quantity is not None]
+            dimensions = [getattr(item, dimension_field) for item in members if getattr(item, dimension_field) is not None]
+            quantity = number(sum(quantities), decimals) if quantities else "--"
+            if quantities and len(quantities) != len(members):
+                quantity += r"\textsuperscript{*}"
+            dimension = number(sum(dimensions), 2) if dimensions else "--"
+            rows.append(
+                f"{tex_escape(material) if profile_index == 0 else ''} & {tex_escape(profile)} & "
+                f"{dimension} & {quantity}\\\\"
             )
-        items.append(
-            "Ligações, placas de base, chumbadores e fundações não fazem parte deste laudo e devem ser "
-            "dimensionados com as reações do modelo."
-        )
-        items.append("Qualquer acréscimo de carga em relação ao considerado exige nova verificação.")
-        body = "\n".join(f"  \\item {item}" for item in items)
-        return f"\\section{{Conclusões e recomendações}}\n\\begin{{enumerate}}\n{body}\n\\end{{enumerate}}\n"
+        quantities = [item.quantity for item in material_items if item.quantity is not None]
+        dimensions = [getattr(item, dimension_field) for item in material_items if getattr(item, dimension_field) is not None]
+        subtotal = number(sum(quantities), decimals) if quantities else "--"
+        if quantities and len(quantities) != len(material_items):
+            subtotal += r"\textsuperscript{*}"
+        dimension = number(sum(dimensions), 2) if dimensions else "--"
+        rows.extend([
+            r"\cmidrule(l){2-4}",
+            f" & \\textit{{Subtotal}} & \\textit{{{dimension}}} & \\textit{{{subtotal}}}\\\\",
+        ])
+    known = [item.quantity for item in items if item.quantity is not None]
+    dimensions = [getattr(item, dimension_field) for item in items if getattr(item, dimension_field) is not None]
+    missing = len(items) - len(known)
+    total_label = "Total conhecido" if missing else "Total"
+    total_value = number(sum(known), decimals) if known else "--"
+    total_dimension = number(sum(dimensions), 2) if dimensions else "--"
+    rows.extend([
+        r"\midrule",
+        f"\\textbf{{{total_label}}} & & \\textbf{{{total_dimension}}} & \\textbf{{{total_value}}}\\\\",
+    ])
+    header = f"Material & Perfil & {dimension_heading} & {heading}\\\\"
+    table = (
+        "{\\small\n\\begin{longtable}{llrr}\n"
+        f"\\caption{{{caption}}}\\\\\n\\toprule\n{header}\n\\midrule\n\\endfirsthead\n"
+        f"\\toprule\n{header}\n\\midrule\n\\endhead\n"
+        "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
+    )
+    return table, missing
+
+
+def _paired_result_figures(figures: list[str], *, prefix: str = "") -> list[str]:
+    """Keep adjacent result figures together so page breaks do not split a pair."""
+    return [
+        "\\par\\noindent\\begin{minipage}{\\textwidth}\n"
+        + (prefix if start == 0 else "")
+        + "\n".join(figures[start:start + 2])
+        + "\n\\end{minipage}\\par"
+        for start in range(0, len(figures), 2)
+    ]
+
+
+def _result_combinations(model, limit_state: str) -> tuple[str, ...]:
+    """Analyzed combinations of a given limit state within the active action group."""
+    available = {result.load_reference for result in getattr(model, "analysis_results", ())}
+    return tuple(
+        item.name for item in model.load_combinations.values()
+        if item.name in available and item.limit_state == limit_state
+        and item.action_group in (None, model.selected_action_group)
+    )
+
+
+def _service_combinations(model) -> tuple[str, ...]:
+    return _result_combinations(model, "ELS")
 
 
 def default_deformed_combinations(model) -> tuple[str, ...]:
-    """Combinações de serviço com resultado (ou características, ou todas), até o limite de figuras."""
-    available = {result.load_reference for result in getattr(model, "analysis_results", ())}
-    combinations = [item for item in model.load_combinations.values() if item.name in available]
-    chosen = (
-        [item.name for item in combinations if item.limit_state == "ELS"]
-        or [item.name for item in combinations if item.limit_state == "CAR"]
-        or [item.name for item in combinations]
-        or sorted(available)
-    )
-    return tuple(chosen[:MAX_DEFORMED_FIGURES])
+    """Combinações ELS do grupo ativo, até o limite de figuras."""
+    return _service_combinations(model)[:MAX_DEFORMED_FIGURES]
 
 
 def export_structure_report(

@@ -1,4 +1,3 @@
-import math
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -42,7 +41,7 @@ def test_text_and_numbers_follow_latex_and_brazilian_conventions():
 
 
 def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_mezanino, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QMessageBox
     from osa.persistence.project_repository import ProjectRepository
     from osa.reports.structure_report import ReportExport
     from osa.ui import structure_report_preview
@@ -51,7 +50,32 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     app = QApplication.instance() or QApplication([])
     scene_model = StructuralModel()
     scene_model.add_scene_view("Pavimento 1")
-    dialog = MemorialSettingsDialog({}, {}, model=scene_model)
+    dialog = MemorialSettingsDialog({}, {"results_table_mode": "summary"}, model=scene_model)
+    assert all(check.isChecked() for check in dialog.results_bar_diagram_checks.values())
+    assert all(check.isChecked() for check in dialog.results_plate_diagram_checks.values())
+    assert dialog.results_show_deformation_check.isChecked()
+    assert dialog.results_scale_input.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
+    assert not hasattr(dialog, "results_table_mode_selector")
+    assert dialog.results_scale_input.text() == "50"
+    assert dialog.results_scale_unit_label.text() == "×"
+    dialog.results_bar_diagram_checks["Normal"].setChecked(False)
+    dialog.results_plate_diagram_checks["Von Mises máximo (σvm,máx)"].setChecked(False)
+    dialog.results_show_deformation_check.setChecked(False)
+    assert not dialog.results_scale_input.isEnabled()
+    assert dialog.results_scale_input.value() == 50
+    dialog.results_scale_input.setValue(60)
+    dialog.results_scene_selector.setCurrentText("Pavimento 1")
+    assert not dialog.results_scene_enabled_check.isChecked()
+    assert not dialog.results_options_widget.isEnabled()
+    assert dialog.results_scale_input.value() == 50
+    dialog.results_scene_enabled_check.setChecked(True)
+    dialog.results_bar_diagram_checks["Torsor"].setChecked(False)
+    dialog.results_scale_input.setValue(80)
+    dialog.results_scene_selector.setCurrentText("Completo")
+    assert not dialog.results_bar_diagram_checks["Normal"].isChecked()
+    assert dialog.results_bar_diagram_checks["Torsor"].isChecked()
+    assert dialog.results_scale_input.value() == 60
+
     controls = dialog.geometry_scene_controls["Completo"]
     assert all(selector.currentData() == "analytic" for selector in controls["modes"].values())
     assert [key for key, check in controls["views"].items() if check.isChecked()] == ["isometric", "top"]
@@ -74,7 +98,20 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     restored = StructuralModel()
     repository.load(restored, path)
     settings = restored.detailing_data["memorial_cover_settings"]
+    assert "results_table_mode" not in settings
     reopened = MemorialSettingsDialog({}, settings, model=scene_model)
+    assert not reopened.results_bar_diagram_checks["Normal"].isChecked()
+    assert reopened.results_bar_diagram_checks["Torsor"].isChecked()
+    assert not reopened.results_plate_diagram_checks["Von Mises máximo (σvm,máx)"].isChecked()
+    assert not reopened.results_show_deformation_check.isChecked()
+    assert reopened.results_scale_input.value() == 60
+    reopened.results_scene_selector.setCurrentText("Pavimento 1")
+    assert reopened.results_scene_enabled_check.isChecked()
+    assert reopened.results_scale_input.value() == 80
+    assert not reopened.results_bar_diagram_checks["Torsor"].isChecked()
+    assert reopened.results_bar_diagram_checks["Normal"].isChecked()
+    reopened.results_scene_selector.setCurrentText("Completo")
+
     controls = reopened.geometry_scene_controls["Completo"]
     assert controls["modes"]["bottom"].currentData() == "executive"
     assert controls["modes"]["east"].currentData() == "both"
@@ -95,8 +132,19 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
         return ReportExport(tex_path=tmp_path / "geometria.tex", pdf_path=destination)
 
     monkeypatch.setattr(structure_report_preview, "export_structure_report", export)
-    worker = structure_report_preview.StructureReportPreviewWorker(analyzed_mezanino, cover_settings=settings)
+    worker = structure_report_preview.StructureReportPreviewWorker(analyzed_mezanino, cover_settings={**settings, "deformation_scale": 40})
     worker.run()
+    assert not captured[0].results_bar_diagrams["Normal"]
+    assert captured[0].results_bar_diagrams["Torsor"]
+    assert not captured[0].results_plate_diagrams["Von Mises máximo (σvm,máx)"]
+    assert not captured[0].results_show_deformation
+    assert captured[0].results_show_undeformed
+    assert captured[0].results_show_max_displacement
+    assert captured[0].deformation_scale == 40
+    assert not hasattr(captured[0], "results_table_mode")
+    assert captured[0].results_scene_views["Pavimento 1"]["enabled"]
+    assert captured[0].results_scene_views["Pavimento 1"]["deformation_scale"] == 80
+
     assert captured[0].geometry_scene_views == settings["geometry_scene_views"]
     assert captured[0].geometry_scene_views["Completo"]["direction_modes"]["bottom"] == "executive"
     assert captured[0].geometry_scene_views["Completo"]["direction_modes"]["east"] == "both"
@@ -393,8 +441,7 @@ def test_deformed_shape_is_drawn_from_sampled_member_displacements(analyzed_meza
 
     assert info["max_mm"] == pytest.approx(sampled * 1000.0)
     assert info["location"].startswith("barra ")
-    mantissa = info["scale"] / 10 ** math.floor(math.log10(info["scale"]))
-    assert round(mantissa, 6) in {1.0, 2.0, 5.0}
+    assert info["scale"] == 50.0
     assert (tmp_path / "deformada.pdf").read_bytes().startswith(b"%PDF")
 
 
@@ -406,18 +453,21 @@ def test_structure_report_has_reference_sections_tables_and_generated_figures(an
         "Objeto", "Descrição da estrutura", "Geometria", "Referências", "Materiais",
         "Modelo e critérios de cálculo", "Ações e combinações", "Combinações", "Resultados",
         "Estado-limite último — ELU", "Estado-limite de serviço — ELS",
-        "Quantitativo de material", "Conclusões e recomendações",
+        "Quantitativo de material",
     ):
         assert f"\\section{{{heading}}}" in tex or f"\\subsection{{{heading}}}" in tex
     assert r"\usepackage{booktabs}" in tex and r"\pageref{LastPage}" in tex and r"\tableofcontents" in tex
     assert r"\NOK" in tex and r"\OK" in tex
+    assert tex.count("Não disponível nesta versão.") == 2
+    assert r"\ref{tab:elu}" not in tex and r"\ref{tab:els}" not in tex
     assert "W 310 x 44.5" in tex and "Combinação 03" in tex
     assert r"\lfoot{\footnotesize Mezanino metálico}" in tex
     assert r"arquivo \texttt{mezanino.osa}" not in tex
     for name in ("modelo_capa.pdf", "deformada_01.pdf", "geometria_3d.pdf", "geometria_planta.pdf"):
         assert (tmp_path / "fig" / name).is_file()
         assert f"fig/{name}" in tex
-    assert tex.index("\\section{Conclusões e recomendações}") < tex.index("\\section{Anexos}")
+    assert "\\section{Conclusões}" not in tex
+    assert "\\section{Conclusões e recomendações}" not in tex
     assert tex.index("\\section{Anexos}") < tex.index("\\subsection{Lista de nós e coordenadas}")
     geometry = tex.split("\\section{Geometria}", 1)[1].split("\\section{Referências}", 1)[0]
     assert "Lista de nós e coordenadas" not in geometry
@@ -533,6 +583,49 @@ def test_structure_report_dialog_collects_cover_data_and_deformed_combinations(a
     assert options.subject == "mezanino" and options.location == "Curitiba/PR"
     assert options.model_file == "mezanino.osa"
     assert options.deformed_combinations == ("Combinação 03",)
-    assert options.deformation_scale is None
+    assert options.deformation_scale == 50.0
     dialog.close()
+    app.processEvents()
+
+
+@pytest.mark.parametrize('text', ['', '  \n ', 'Parecer do usuário: Aço & Cia.\n\nRevisão de 80%.'])
+def test_conclusions_are_optional_user_text_persisted_and_forwarded_to_export(analyzed_mezanino, tmp_path, monkeypatch, text):
+    from PySide6.QtWidgets import QApplication
+
+    from osa.persistence.project_repository import ProjectRepository
+    from osa.reports.structure_report import ReportExport
+    from osa.ui import structure_report_preview
+    from osa.ui.dialogs import MemorialSettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = MemorialSettingsDialog({}, {}, model=analyzed_mezanino)
+    assert dialog.conclusions_edit.toPlainText() == ''
+    dialog.conclusions_edit.setPlainText(text)
+    dialog._save()
+    model = StructuralModel()
+    model.detailing_data = {'memorial_cover_settings': dialog.result_cover_settings}
+    path = tmp_path / 'conclusoes.osa'
+    repository = ProjectRepository()
+    repository.save(model, path)
+    restored = StructuralModel()
+    repository.load(restored, path)
+    settings = restored.detailing_data['memorial_cover_settings']
+    reopened = MemorialSettingsDialog({}, settings, model=analyzed_mezanino)
+    assert reopened.conclusions_edit.toPlainText() == text.strip()
+    captured = []
+    def export(_model, destination, options, **_kwargs):
+        captured.append(options)
+        return ReportExport(tex_path=tmp_path / 'conclusoes.tex', pdf_path=destination)
+    monkeypatch.setattr(structure_report_preview, 'export_structure_report', export)
+    worker = structure_report_preview.StructureReportPreviewWorker(analyzed_mezanino, cover_settings=settings)
+    worker.run()
+    assert captured[0].conclusions_text == text.strip()
+    section = StructureReportBuilder(analyzed_mezanino, captured[0])._conclusions_section()
+    if text.strip():
+        assert section == '\\section{Conclusões}\n' + latex.tex_escape(text.strip()) + '\n'
+    else:
+        assert section == ''
+    worker._temporary_directory.cleanup()
+    dialog.close()
+    reopened.close()
     app.processEvents()

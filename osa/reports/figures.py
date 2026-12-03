@@ -15,12 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-# Escala de cores semelhante à usada por programas de cálculo estrutural:
-# roxo/azul para deslocamentos pequenos, verde no meio e vermelho no máximo.
-_DISPLACEMENT_COLORS = (
-    "#4b1f7a", "#2b3fc4", "#1c8fe0", "#19c3d6", "#17a589",
-    "#1e8449", "#a9c41c", "#f1c40f", "#f39c12", "#e74c3c", "#7b1010",
-)
+from osa.rendering.result_color_map import RESULT_COLOR_STOPS
+
 STATUS_COLORS = {"ok": "#1E8449", "fail": "#C0392B", "none": "#8c959f"}
 _TEXT_WIDTH_CM = 16.6
 _CM = 1.0 / 2.54
@@ -193,9 +189,13 @@ def displacement_peak(model, result) -> tuple[float, str | None, np.ndarray | No
             )
             best, label = float(magnitudes[index]), f"barra {name}"
             base, vector = origin, points[index] - origin
-    for points, magnitudes in _plate_polygons(model, result, 1.0):
-        if len(magnitudes) and float(magnitudes.max()) > best * (1.0 + 1e-9):
-            best, label, base, vector = float(magnitudes.max()), "placa", None, None
+    for name, plate in (getattr(result, "plate_results", None) or {}).items():
+        for node in plate.get("nodes", {}).values():
+            displacement = np.array([node.get(axis, 0.0) for axis in ("DX", "DY", "DZ")])
+            magnitude = float(np.linalg.norm(displacement))
+            if magnitude > best * (1.0 + 1e-9):
+                best, label = magnitude, f"placa {name}"
+                base, vector = np.array(node["coordinates"], dtype=float), displacement
     return best, label, base, vector
 
 
@@ -274,6 +274,131 @@ def _draw_supports(axes, model, view: View) -> None:
         )
 
 
+def _deformed_plate_edges(result, scale):
+    """Unique FE edges, identifying plate boundaries by their element incidence."""
+    edges = []
+    for plate in (getattr(result, "plate_results", None) or {}).values():
+        nodes = plate.get("nodes", {})
+        incidence = {}
+        for element in plate.get("elements", {}).values():
+            names = element.get("nodes", ())
+            if len(names) < 3 or any(name not in nodes for name in names):
+                continue
+            for first, second in zip(names, (*names[1:], names[0])):
+                key = tuple(sorted((first, second)))
+                incidence[key] = incidence.get(key, 0) + 1
+        for names, count in incidence.items():
+            base = np.array([nodes[name]["coordinates"] for name in names], dtype=float)
+            displacement = np.array([
+                [nodes[name].get(axis, 0.0) for axis in ("DX", "DY", "DZ")] for name in names
+            ])
+            edges.append((base + scale * displacement, float(np.linalg.norm(displacement, axis=1).mean()), count == 1))
+    return edges
+
+
+def _draw_model_elements(
+    axes, model, view, polylines, plates, *, member_status=None, cover_rendering=True, color_override=None,
+):
+    """Shared analytic geometry and element colors for report figures."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Polygon
+
+    for index, (line, _values) in enumerate(plates):
+        plate_color = (
+            list(getattr(model, "plates", {}).values())[index].color
+            if cover_rendering else "#d0d7de"
+        )
+        axes.add_patch(Polygon(
+            view.project(line[:-1]), closed=True, facecolor=color_override or plate_color, edgecolor=color_override or "#8c959f",
+            linewidth=0.4, alpha=0.6, zorder=0,
+        ))
+    segments, colors = [], []
+    for name, line, _ in polylines:
+        segments.append(view.project(line[[0, -1]]))
+        if member_status:
+            colors.append(STATUS_COLORS.get(member_status.get(name, "none"), "#24292f"))
+        else:
+            colors.append(
+                getattr(model.bars.get(name), "color", "#24292f")
+                if cover_rendering else "#24292f"
+            )
+    if segments:
+        axes.add_collection(LineCollection(segments, colors=color_override or colors, linewidths=1.0, capstyle="round"))
+
+
+def _visible_plate_edges(edges, member_lines, plate_polygons, view, line_radius):
+    """Clip mesh lines against surfaces and member strokes closer to the camera."""
+    from osa.rendering.detailing_2d import projected_visible_intervals
+
+    towards_camera = -view.axes()[2]
+    triangles = []
+    for polygon, _ in plate_polygons:
+        points = polygon[:-1]
+        projected, depths = view.project(points), points @ towards_camera
+        for index in range(1, len(points) - 1):
+            ids = [0, index, index + 1]
+            triangles.append((projected[ids], depths[ids]))
+    for _, points, _ in member_lines:
+        projected, depths = view.project(points), points @ towards_camera
+        for index, (first, second) in enumerate(zip(projected[:-1], projected[1:])):
+            direction = second - first
+            length = np.linalg.norm(direction)
+            if length < 1e-12:
+                continue
+            offset = np.array([-direction[1], direction[0]]) / length * line_radius
+            corners = np.array([first + offset, second + offset, second - offset, first - offset])
+            values = depths[[index, index + 1, index + 1, index]]
+            for ids in ([0, 1, 2], [0, 2, 3]):
+                triangles.append((corners[ids], values[ids]))
+    if not triangles:
+        return edges
+    triangle_points = np.array([points for points, _ in triangles])
+    low, high = triangle_points.min(axis=1), triangle_points.max(axis=1)
+    visible = []
+    for points, magnitude, boundary in edges:
+        projected, depths = view.project(points), points @ towards_camera
+        candidates = np.flatnonzero(np.all(high >= projected.min(axis=0), axis=1)
+                                    & np.all(low <= projected.max(axis=0), axis=1))
+        intervals = projected_visible_intervals(
+            projected[0], projected[1], depths[0], depths[1],
+            [triangles[index] for index in candidates],
+        )
+        for start, end in intervals:
+            clipped = points[0] + np.array([start, end])[:, None] * (points[1] - points[0])
+            visible.append((clipped, magnitude, boundary))
+    return visible
+
+
+def _draw_result_scale(figure, colormap, value_range, unit):
+    """The analysis view's discrete vertical spectrum and rounded ends."""
+    from matplotlib.patches import FancyBboxPatch
+
+    axes = figure.add_axes((0.935, 0.13, 0.025, 0.72))
+    axes.set_xlim(0, 1)
+    axes.set_ylim(0, 1)
+    bands = axes.imshow(
+        np.arange(len(RESULT_COLOR_STOPS)).reshape(-1, 1), cmap=colormap,
+        interpolation="nearest", origin="lower", aspect="auto",
+        extent=(0, 1, 0, 1), vmin=0, vmax=len(RESULT_COLOR_STOPS) - 1,
+    )
+    # Compensate the axes aspect to keep the rounding equal in both directions.
+    box = axes.get_window_extent()
+    clip = FancyBboxPatch(
+        (0, 0), 1, 1, boxstyle="round,pad=0,rounding_size=0.45",
+        mutation_aspect=box.width / box.height, transform=axes.transAxes,
+    )
+    bands.set_clip_path(clip)
+    axes.set_xticks([])
+    ticks = np.linspace(0, 1, 9)
+    values = np.linspace(*value_range, 9)
+    axes.set_yticks(ticks, labels=[_decimal(value, 3) for value in values], fontsize=6.5, fontweight="normal")
+    axes.tick_params(axis="y", length=0, pad=5)
+    for spine in axes.spines.values():
+        spine.set_visible(False)
+    axes.set_title(unit, fontsize=7, fontweight="normal", pad=5)
+    return axes
+
+
 def render_deformed_shape(
     model,
     result,
@@ -281,39 +406,47 @@ def render_deformed_shape(
     *,
     scale: float | None = None,
     view: View | None = None,
+    show_undeformed: bool = True,
+    show_max_displacement: bool = True,
 ) -> dict[str, float | str | None]:
     """Desenha a deformada de uma combinação colorida pelo deslocamento total (mm)."""
     import matplotlib
     from matplotlib.collections import LineCollection
-    from matplotlib.colors import LinearSegmentedColormap, Normalize
+    from matplotlib.colors import ListedColormap, Normalize
 
     view = view or default_view(model)
     maximum_m, maximum_label, peak_base, peak_vector = displacement_peak(model, result)
-    scale = float(scale) if scale else nice_scale_factor(model, maximum_m)
-    undeformed = _member_polylines(model) + [("", points, values) for points, values in _plate_polygons(model)]
-    deformed = _member_polylines(model, result.member_results, scale) + [
-        ("", points, values) for points, values in _plate_polygons(model, result, scale)
-    ]
-    all_points = np.vstack([points for _, points, _ in undeformed + deformed] or [np.zeros((1, 3))])
+    scale = float(scale) if scale else 50.0
+    original_members = _member_polylines(model) if show_undeformed else []
+    original_plates = _plate_polygons(model) if show_undeformed else []
+    undeformed = original_members + [("", points, values) for points, values in original_plates]
+    plate_edges = _deformed_plate_edges(result, scale)
+    deformed = _member_polylines(model, result.member_results, scale)
+    point_groups = [points for _, points, _ in undeformed + deformed]
+    point_groups.extend(points for points, _, _ in plate_edges)
+    all_points = np.vstack(point_groups or [np.zeros((1, 3))])
     projected_all = view.project(all_points)
     span = np.ptp(projected_all, axis=0)
     aspect = float(span[1] / span[0]) if span[0] > 0 else 0.6
 
     maximum_mm = maximum_m * 1000.0
-    colormap = LinearSegmentedColormap.from_list("osa_deslocamentos", _DISPLACEMENT_COLORS)
+    colormap = ListedColormap(RESULT_COLOR_STOPS, name="osa_deslocamentos")
     norm = Normalize(vmin=0.0, vmax=maximum_mm if maximum_mm > 0 else 1.0)
 
     with matplotlib.rc_context(_RC):
-        figure = _figure(aspect * 0.83 + 0.17)
-        axes = _setup_axes(figure, projected_all, colorbar=True)
-        base_segments = [
-            np.column_stack((view.project(points)[:-1], view.project(points)[1:])).reshape(-1, 2, 2)
-            for _, points, _ in undeformed
-        ]
-        if base_segments:
-            axes.add_collection(LineCollection(
-                np.concatenate(base_segments), colors="#c9d1d9", linewidths=0.35, zorder=1,
-            ))
+        figure = _figure(aspect / 0.85, max_height_cm=9.0)
+        axes = _setup_axes(figure, projected_all, colorbar=False)
+        axes.set_position((0.01, 0.04, 0.83, 0.94))
+        # Stroke width in drawing coordinates, including clearance for the mesh stroke.
+        line_radius = max(float(span.max()), 1e-6) / (figure.get_figwidth() * 72 * 0.83) * 0.85
+        plate_edges = _visible_plate_edges(
+            plate_edges, original_members + deformed,
+            _plate_polygons(model, result, scale), view, line_radius,
+        )
+        if show_undeformed:
+            _draw_model_elements(
+                axes, model, view, original_members, original_plates, color_override="#c9d1d9",
+            )
         segments, values = [], []
         for _, points, magnitudes in deformed:
             projected = view.project(points)
@@ -326,26 +459,25 @@ def render_deformed_shape(
             )
             collection.set_array(np.concatenate(values))
             axes.add_collection(collection)
-        _draw_supports(axes, model, view)
-        if peak_base is not None and maximum_mm > 0:
+        for boundary in (False, True):
+            edges = [(points, magnitude) for points, magnitude, is_boundary in plate_edges if is_boundary == boundary]
+            if edges:
+                colors = colormap(norm(np.array([magnitude for _, magnitude in edges]) * 1000.0))
+                if not boundary:
+                    colors[:, :3] = 0.35 * colors[:, :3] + 0.65
+                axes.add_collection(LineCollection(
+                    [view.project(points) for points, _ in edges], colors=colors,
+                    linewidths=0.8 if boundary else 0.35, zorder=2,
+                ))
+        if show_max_displacement and peak_base is not None and maximum_mm > 0:
             position = view.project(np.array([peak_base + scale * peak_vector]))[0]
             axes.scatter([position[0]], [position[1]], s=10, color="#24292f", zorder=5)
             axes.annotate(
                 f"máx. {_decimal(maximum_mm, 2)} mm", xy=position, xytext=(6, 6),
                 textcoords="offset points", fontsize=7, color="#24292f", zorder=6,
+                bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "none", "alpha": 0.8},
             )
-        colorbar_axes = figure.add_axes((0.12, 0.075, 0.82, 0.035))
-        from matplotlib.cm import ScalarMappable
-
-        mappable = ScalarMappable(norm=norm, cmap=colormap)
-        colorbar = figure.colorbar(mappable, cax=colorbar_axes, orientation="horizontal")
-        ticks = np.linspace(0.0, norm.vmax, 9)
-        decimals = 2 if norm.vmax < 10 else 1
-        colorbar.set_ticks(ticks, labels=[_decimal(value, decimals) for value in ticks])
-        colorbar.ax.tick_params(labelsize=6.5, length=2, width=0.4)
-        colorbar.outline.set_linewidth(0.4)
-        colorbar.set_label("Deslocamento total (mm)", fontsize=7, labelpad=2)
-        _draw_triad(figure, view)
+        _draw_result_scale(figure, colormap, (0, norm.vmax), "mm")
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(destination, format=destination.suffix.lstrip(".") or "pdf")
@@ -382,7 +514,6 @@ def render_model_view(
         figure.savefig(destination, format=destination.suffix.lstrip(".") or "pdf")
         return destination
     import matplotlib
-    from matplotlib.collections import LineCollection
     from matplotlib.collections import PolyCollection
 
     view = view or default_view(model)
@@ -405,29 +536,10 @@ def render_model_view(
     with matplotlib.rc_context(_RC):
         figure = _figure(aspect, max_height_cm)
         axes = _setup_axes(figure, projected_all, colorbar=False, bottom=0.08 if member_status else None)
-        from matplotlib.patches import Polygon
-
-        for index, (line, _values) in enumerate(plates):
-            plate_color = (
-                list(getattr(model, "plates", {}).values())[index].color
-                if cover_rendering else "#d0d7de"
-            )
-            axes.add_patch(Polygon(
-                view.project(line[:-1]), closed=True, facecolor=plate_color, edgecolor="#8c959f",
-                linewidth=0.4, alpha=0.6, zorder=0,
-            ))
-        segments, colors = [], []
-        for name, line, _ in polylines:
-            segments.append(view.project(line[[0, -1]]))
-            if member_status:
-                colors.append(STATUS_COLORS.get(member_status.get(name, "none"), "#24292f"))
-            else:
-                colors.append(
-                    getattr(model.bars.get(name), "color", "#24292f")
-                    if cover_rendering else "#24292f"
-                )
-        if segments:
-            axes.add_collection(LineCollection(segments, colors=colors, linewidths=1.0, capstyle="round"))
+        _draw_model_elements(
+            axes, model, view, polylines, plates,
+            member_status=member_status, cover_rendering=cover_rendering,
+        )
         if cover_rendering:
             _draw_projected_meshes(axes, components, view, PolyCollection, zorder=3)
         else:

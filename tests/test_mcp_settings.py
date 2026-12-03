@@ -39,14 +39,20 @@ def test_mcp_is_disabled_until_user_activates_it(qt_app):
 
 
 def test_mcp_controls_the_live_analysis_switch_and_interpolation(qt_app, monkeypatch):
-    from osa.domain import AnalysisResult
+    from osa.domain import AnalysisResult, LoadCombination
     window = MainWindow()
     try:
         # Do not persist test choices in the user's program settings.
         monkeypatch.setattr(window, 'set_plate_result_display_mode', window.scene.set_plate_result_display_mode)
         window._mcp_dispatcher.resume()
-        window.model.analysis_results = [AnalysisResult(window.model.revision, 'Combo')]
+        window.model.load_combinations['Combo'] = LoadCombination('Combo', action_group=window.model.selected_action_group)
+        window.model.load_combinations['Outro'] = LoadCombination('Outro', action_group='Outro grupo')
+        window.model.analysis_results = [
+            AnalysisResult(window.model.revision, name) for name in ('Combo', 'Outro')
+        ]
         window.refresh_analysis_palette()
+        selector = window.analysis_top_palette.combination_selector
+        assert [selector.itemText(i) for i in range(selector.count())] == ["Combo"]
         window._mcp_application.set_analysis_view('Combo', 'Fletor Y (My)', result_kind='plate',
                                                    deformation_scale=30, plate_result_display_mode='nos_sem_media')
         palette = window.analysis_top_palette

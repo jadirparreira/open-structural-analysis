@@ -273,7 +273,7 @@ class ProjectSerializer:
             member = Bar(
                 item["name"], item["start_node"], item["end_node"],
                 item.get("material", "Indefinido"),
-                self._material_values(item.get("material_values", (200000000.0, 76900000.0, 0.30, 76.9822025))),
+                self._material_values(item.get("material_values", (200000000.0, 76900000.0, 0.30, 78.5))),
                 item.get("section", ""), item.get("profile", ""),
                 tuple((str(key), float(value)) for key, value in geometry),
                 rotation=candidate._member_rotation(item.get("rotation", 0)),

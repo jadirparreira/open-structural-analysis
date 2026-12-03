@@ -7,7 +7,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -39,6 +38,8 @@ class StructureReportDialog(QDialog):
         super().__init__(parent)
         self.model = model
         self.model_path = model_path
+        self._results_settings = dict(getattr(parent, "_memorial_cover_settings", {}))
+        self._deformation_scale = float(self._results_settings.get("deformation_scale", 50.0))
         self.exported_path: Path | None = None
         self.setWindowTitle("Laudo estrutural")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -80,23 +81,21 @@ class StructureReportDialog(QDialog):
         self.author_input = QLineEdit()
         self.author_input.setPlaceholderText("Nome e registro profissional")
         self.revision_input = QLineEdit(defaults.revision)
-        self.scale_input = QDoubleSpinBox()
-        self.scale_input.setRange(0.0, 1_000_000.0)
-        self.scale_input.setDecimals(0)
-        self.scale_input.setSpecialValueText("Automática")
-        self.scale_input.setValue(0.0)
         form.addRow("Título", self.title_input)
         form.addRow("Obra", self.subject_input)
         form.addRow("Local", self.location_input)
         form.addRow("Responsável", self.author_input)
         form.addRow("Revisão", self.revision_input)
-        form.addRow("Escala da deformada", self.scale_input)
         layout.addLayout(form)
 
         layout.addWidget(QLabel(f"Deformadas no laudo (até {MAX_DEFORMED_FIGURES})"))
         self.combination_list = QListWidget()
         self.combination_list.setMaximumHeight(150)
-        available = {result.load_reference for result in getattr(model, "analysis_results", ())}
+        available = {
+            item.name for item in model.load_combinations.values()
+            if item.limit_state == "ELS" and item.action_group in (None, model.selected_action_group)
+            and any(result.load_reference == item.name for result in model.analysis_results)
+        }
         selected = set(default_deformed_combinations(model))
         for combination in model.load_combinations.values():
             if combination.name not in available:
@@ -148,7 +147,17 @@ class StructureReportDialog(QDialog):
             cover_revision=self.revision_input.text().strip(),
             model_file=self.model_path.name if self.model_path else "",
             deformed_combinations=combinations[:MAX_DEFORMED_FIGURES],
-            deformation_scale=self.scale_input.value() or None,
+            deformation_scale=self._deformation_scale,
+            conclusions_text=str(self._results_settings.get("conclusions_text", "")),
+            results_scene_views=dict(self._results_settings.get("results_scene_views", {})),
+            results_bar_diagrams=dict(self._results_settings.get("results_bar_diagrams", {})),
+            results_plate_diagrams=dict(self._results_settings.get("results_plate_diagrams", {})),
+            results_show_deformation=bool(self._results_settings.get("results_show_deformation", True)),
+            results_show_tables=bool(self._results_settings.get("results_show_tables", False)),
+            actions_scene_views=dict(self._results_settings.get("actions_scene_views", {})),
+            actions_scene_labels=dict(self._results_settings.get("actions_scene_labels", {})),
+            actions_show_tables=bool(self._results_settings.get("actions_show_tables", False)),
+            actions_active_combination=getattr(self.parent(), "selected_analysis_combination", None),
         )
 
     def _export(self) -> None:
