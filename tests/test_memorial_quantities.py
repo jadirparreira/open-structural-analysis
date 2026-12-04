@@ -4,7 +4,7 @@ import pytest
 
 from osa.model import StructuralModel
 from osa.reports.material_quantities import material_quantities
-from osa.reports.structure_report import StructureReportBuilder
+from osa.reports.structure_report import ReportOptions, StructureReportBuilder
 
 
 @pytest.fixture
@@ -76,6 +76,9 @@ def test_verification_sections_are_unavailable_without_results_or_forward_refere
     model = material_model
     model.verification_results = {'B1': {'status': 'checked', 'utilization': 9, 'has_rejected_check': True}}
     builder = StructureReportBuilder(model)
+    assert builder._ultimate_section() == ''
+    assert builder._service_section() == ''
+    builder = StructureReportBuilder(model, ReportOptions(show_elu_section=True, show_els_section=True))
     assert builder._ultimate_section() == '\\section{Estado-limite último — ELU}\nNão disponível nesta versão.\n'
     assert builder._service_section() == '\\section{Estado-limite de serviço — ELS}\nNão disponível nesta versão.\n'
     conclusions = builder._conclusions_section()

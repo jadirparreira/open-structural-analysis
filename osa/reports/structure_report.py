@@ -72,6 +72,8 @@ class ReportOptions:
     object_exclusions: str = ""
     object_custom_text: str | None = None
     conclusions_text: str = ""
+    show_elu_section: bool = False
+    show_els_section: bool = False
     description_text: str = ""
     description_custom_text: str | None = None
     geometry_model_mode: str = "analytic"
@@ -87,9 +89,10 @@ class ReportOptions:
     results_bar_diagrams: dict[str, bool] = field(default_factory=dict)
     results_plate_diagrams: dict[str, bool] = field(default_factory=dict)
     results_show_deformation: bool = True
-    results_show_undeformed: bool = True
+    results_show_undeformed: bool = False
     results_show_max_displacement: bool = True
     results_show_tables: bool = False
+    results_show_characteristic_reactions: bool = True
     actions_scene_views: dict[str, bool] = field(default_factory=dict)
     actions_scene_labels: dict[str, bool] = field(default_factory=dict)
     actions_show_tables: bool = False
@@ -613,9 +616,13 @@ class StructureReportBuilder:
         return "\\section{Modelo e critérios de cálculo}\n" + "\n\n".join(paragraphs) + "\n"
 
     def _ultimate_section(self) -> str:
+        if not self.options.show_elu_section:
+            return ""
         return "\\section{Estado-limite último — ELU}\nNão disponível nesta versão.\n"
 
     def _service_section(self) -> str:
+        if not self.options.show_els_section:
+            return ""
         return "\\section{Estado-limite de serviço — ELS}\nNão disponível nesta versão.\n"
 
     def _results_section(self, figure_folder: Path, progress=None) -> str:
@@ -628,7 +635,10 @@ class StructureReportBuilder:
             )
 
         if not self.options.results_scene_views:
-            return self._results_section_for_view(figure_folder, progress)
+            body = self._results_section_for_view(figure_folder, progress).removeprefix("\\section{Resultados}\n")
+            reactions = self._characteristic_reactions_section(figure_folder, progress)
+            content = "\n".join(part for part in (body, reactions) if part)
+            return "\\section{Resultados}\n" + content if content else ""
         settings = result_scene_settings(self.model, {"results_scene_views": self.options.results_scene_views})
         enabled = [(name, values) for name, values in settings.items() if values["enabled"]]
         builders = []
@@ -657,8 +667,86 @@ class StructureReportBuilder:
                 if body:
                     force_parts.append(body)
         deformation_parts = [builder._deformed_section(figure_folder) for builder in builders]
-        content = "\n".join(part for part in [*force_parts, *deformation_parts] if part)
+        reactions = self._characteristic_reactions_section(figure_folder, progress)
+        content = "\n".join(part for part in [*force_parts, *deformation_parts, reactions] if part)
         return "\\section{Resultados}\n" + content + "\n" if content else ""
+
+    def _characteristic_reactions_section(self, figure_folder: Path | None = None, progress=None) -> str:
+        """Draw CAR reactions once; include numerical tables only when enabled."""
+        from .reaction_figures import COMPONENTS, render_support_reactions, support_reactions
+        if not self.options.results_show_characteristic_reactions:
+            return ""
+        parts = [r"\subsection{Reações de apoio — Característica}"]
+        names = tuple(
+            name for name in _result_combinations(self.model, "CAR")
+            if self.results[name].model_revision == self.model.revision
+        )
+        if not names:
+            parts.append(
+                "Não há resultados atualizados de combinações características do grupo de ações ativo. "
+                "Defina uma combinação Característica e execute a análise para apresentar as reações."
+            )
+            return "\n".join(parts) + "\n"
+        parts.append(
+            "As reações abaixo correspondem às combinações características indicadas, sem majoração "
+            "pelos coeficientes de ponderação das ações. Forças em kN e momentos em kN·m, nos eixos "
+            "globais X, Y e Z, aplicados nos respectivos nós de apoio. Os valores representam as ações "
+            "dos apoios sobre a estrutura; as ações da estrutura sobre a fundação têm sinais opostos. "
+            "Os esforços são concomitantes da mesma combinação, sem formar uma envoltória "
+            "de máximos independentes."
+        )
+        header = (
+            r"Nó & $R_X$ & $R_Y$ & $R_Z$ & $M_X$ & $M_Y$ & $M_Z$\\" "\n"
+            r" & kN & kN & kN & kN$\cdot$m & kN$\cdot$m & kN$\cdot$m\\"
+        )
+        for combination_index, name in enumerate(names, start=1):
+            combination = self.model.load_combinations[name]
+            parts.append(f"\\subsubsection{{{tex_escape(name)}}}\n")
+            parts.append(f"Combinação: {combination_expression(self.model, combination)}.\n")
+            gamma = dict(combination.factors)
+            if any(not np.isclose(gamma.get(action, 1.0), 1.0, rtol=0, atol=1e-12)
+                   for action, _factor in combination_terms(self.model, combination)):
+                parts.append(
+                    "Esta combinação está classificada como característica, mas contém coeficientes "
+                    "de ponderação diferentes de 1,00. As reações não são apresentadas como valores "
+                    "característicos; revise os coeficientes e execute novamente a análise."
+                )
+                continue
+            reactions = support_reactions(self.model, self.results[name])
+            if not reactions:
+                parts.append("Não há reações de apoio disponíveis para esta combinação.")
+                continue
+            if figure_folder is not None:
+                diagrams = []
+                for component, (_key, label, diagram_unit) in enumerate(COMPONENTS):
+                    path = figure_folder / f"reacoes_car_{combination_index:02d}_{component + 1:02d}.pdf"
+                    if progress:
+                        progress(f"Gerando reações de apoio: {label} — {name}")
+                    if render_support_reactions(self.model, self.results[name], path, component) is None:
+                        continue
+                    diagrams.append(
+                        "\\begin{figure}[H]\\centering\n"
+                        f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
+                        f"\\caption{{Reações de apoio — {tex_escape(label)} ({tex_escape(diagram_unit)}) "
+                        f"— {tex_escape(name)}, eixos globais.}}\n\\end{{figure}}"
+                    )
+                parts.extend(diagrams)
+            if not self.options.results_show_tables:
+                continue
+            rows = [
+                tex_escape(node_name) + " & "
+                + " & ".join(number(round(value, 3) or 0.0, 3) for value in values) + r"\\"
+                for node_name, _point, values in reactions
+            ]
+            caption = tex_escape(f"Reações características de apoio — {name}")
+            parts.append(
+                "{\\small\n\\setlength{\\tabcolsep}{4pt}\n"
+                "\\begin{longtable}{lrrrrrr}\n"
+                f"\\caption{{{caption}}}\\\\\n\\toprule\n{header}\n\\midrule\n\\endfirsthead\n"
+                f"\\toprule\n{header}\n\\midrule\n\\endhead\n"
+                "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
+            )
+        return "\n".join(parts) + "\n"
 
     def _results_section_for_view(
         self, figure_folder: Path, progress=None, *, include_deformation=True, family_filter=None,
@@ -733,7 +821,7 @@ class StructureReportBuilder:
             path = figure_folder / f"{getattr(self, '_result_figure_prefix', '')}deformada_{index:02d}.pdf"
             info = figures.render_deformed_shape(
                 self.model, self.results[name], path, scale=self.options.deformation_scale,
-                show_undeformed=True,
+                show_undeformed=False,
                 show_max_displacement=True,
             )
             rendered.append((name, path, info))
@@ -742,10 +830,10 @@ class StructureReportBuilder:
             f"com fator de escala {number(next(iter(scales)), 0)} nos deslocamentos" if len(scales) == 1
             else "com o fator de escala indicado em cada legenda"
         )
-        undeformed_text = "A indeformada aparece em cinza claro. "
+        plate_text = "As faces das placas acompanham a deformação da malha e aparecem em cinza claro. "
         parts.append(
             "As figuras a seguir mostram a deformada da estrutura, geradas diretamente dos resultados da "
-            f"análise, {scale_text}. {undeformed_text}A escala de cores dá o "
+            f"análise, {scale_text}. {plate_text}A escala de cores dá o "
             "deslocamento total de cada ponto das barras e placas, em mm."
         )
         view_figures = []
@@ -826,12 +914,7 @@ class StructureReportBuilder:
                         f"{{fig/{path.name}}}\n"
                         f"\\caption{{{caption}}}\n\\end{{figure}}"
                     )
-            for start in range(0, len(view_figures), 2):
-                parts.append(
-                    "\\par\\noindent\\begin{minipage}{\\textwidth}\n"
-                    + "\n".join(view_figures[start:start + 2])
-                    + "\n\\end{minipage}\\par"
-                )
+            parts.extend(view_figures)
         if included_modes:
             introduction = (
                 "As vistas a seguir apresentam a configuração geométrica da estrutura e a disposição dos "

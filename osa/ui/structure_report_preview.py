@@ -347,11 +347,16 @@ class StructureReportPreviewWorker(QObject):
                     model_file=self.model_file,
                     deformation_scale=float(self.cover_settings.get("deformation_scale", 50.0)),
                     conclusions_text=str(self.cover_settings.get("conclusions_text", "")),
+                    show_elu_section=bool(self.cover_settings.get("show_elu_section", False)),
+                    show_els_section=bool(self.cover_settings.get("show_els_section", False)),
                     results_scene_views=dict(self.cover_settings.get("results_scene_views", {})),
                     results_bar_diagrams=dict(self.cover_settings.get("results_bar_diagrams", {})),
                     results_plate_diagrams=dict(self.cover_settings.get("results_plate_diagrams", {})),
                     results_show_deformation=bool(self.cover_settings.get("results_show_deformation", True)),
                     results_show_tables=bool(self.cover_settings.get("results_show_tables", False)),
+                    results_show_characteristic_reactions=bool(
+                        self.cover_settings.get("results_show_characteristic_reactions", True)
+                    ),
                     actions_scene_views=dict(self.cover_settings.get("actions_scene_views", {})),
                     actions_scene_labels=dict(self.cover_settings.get("actions_scene_labels", {})),
                     actions_show_tables=bool(self.cover_settings.get("actions_show_tables", False)),

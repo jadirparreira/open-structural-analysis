@@ -1053,6 +1053,22 @@ class AboutDialog(QDialog):
         outer.addLayout(content, 1)
 
 
+def _settings_navigation(parent=None) -> QListWidget:
+    navigation = QListWidget(parent)
+    navigation.setFixedWidth(170)
+    navigation.setSpacing(8)
+    navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    navigation.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    navigation.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+    navigation.setStyleSheet(
+        "QListWidget { background: #f6f8fa; border: 0; padding: 8px; }"
+        "QListWidget::item { padding: 8px 10px; border-radius: 6px; color: #57606a; }"
+        "QListWidget::item:selected { background: #d0d7de; color: #24292f; }"
+        "QListWidget:focus { outline: none; border: 0; }"
+    )
+    return navigation
+
+
 class SettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1078,10 +1094,7 @@ class SettingsDialog(QDialog):
         titlebar_layout.addWidget(title); titlebar_layout.addStretch()
         outer.addWidget(titlebar)
         layout = QHBoxLayout(); layout.setContentsMargins(0, 0, 0, 0)
-        categories = QListWidget()
-        categories.setFixedWidth(170)
-        categories.setSpacing(8)
-        categories.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        categories = _settings_navigation(self)
         categories.addItems(["Materiais", "Seções"])
         pages = QStackedWidget()
         for title in ("Materiais", "Seções"):
@@ -3210,10 +3223,7 @@ class ProgramSettingsDialog(QDialog):
 
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
-        categories = QListWidget()
-        categories.setFixedWidth(170)
-        categories.setSpacing(8)
-        categories.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        categories = _settings_navigation(self)
         categories.addItem("Snaps")
         categories.addItem("Barras")
         categories.addItem("Placas")
@@ -3883,6 +3893,7 @@ class MemorialSettingsDialog(QDialog):
             "QListWidget::item:selected { background: #d0d7de; color: #24292f; }"
             "QLabel { color: #57606a; }"
             "QLabel#dialogTitle { color: #24292f; font-size: 14px; font-weight: 600; }"
+            "QCheckBox { color: #57606a; spacing: 8px; min-height: 30px; }"
             "QLineEdit, QComboBox, QTextEdit, QSpinBox { min-height: 32px; padding: 2px 9px; border: 1px solid #d0d7de; "
             "border-radius: 6px; background: #ffffff; color: #24292f; }"
             "QComboBox::drop-down { width: 22px; border: 0; }"
@@ -3927,10 +3938,7 @@ class MemorialSettingsDialog(QDialog):
 
         content = QHBoxLayout()
         content.setContentsMargins(0, 0, 0, 0)
-        navigation = QListWidget(self)
-        navigation.setFixedWidth(170)
-        navigation.setSpacing(8)
-        navigation.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        navigation = _settings_navigation(self)
         navigation.addItems((
             "Memorial", "Capa", "Objeto", "Descrição", "Geometria", "Referências",
             "Materiais", "Critérios", "Combinações", "Resultados",
@@ -3940,6 +3948,7 @@ class MemorialSettingsDialog(QDialog):
         content.addWidget(navigation)
         pages = QStackedWidget(self)
         pages.addWidget(self._build_memorial_settings())
+        self.limit_state_section_checks = {}
         page_builders = (
             ("Capa", self._build_cover_settings, True),
             ("Objeto", self._build_object_settings, True),
@@ -3950,8 +3959,8 @@ class MemorialSettingsDialog(QDialog):
             ("Critérios", lambda: self._build_empty_memorial_settings("Critérios"), False),
             ("Combinações", self._build_actions_settings, True),
             ("Resultados", self._build_results_settings, True),
-            ("ELU", lambda: self._build_empty_memorial_settings("Estado-limite último — ELU"), False),
-            ("ELS", lambda: self._build_empty_memorial_settings("Estado-limite de serviço — ELS"), False),
+            ("ELU", lambda: self._build_limit_state_settings("ELU"), False),
+            ("ELS", lambda: self._build_limit_state_settings("ELS"), False),
             ("Quantitativo", lambda: self._build_empty_memorial_settings("Quantitativo de material"), False),
             ("Conclusões", self._build_conclusions_settings, False),
             ("Anexos", lambda: self._build_empty_memorial_settings("Anexos"), False),
@@ -3990,6 +3999,26 @@ class MemorialSettingsDialog(QDialog):
         heading = QLabel(title, page)
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
+        layout.addStretch(1)
+        return page
+
+    def _build_limit_state_settings(self, state: str) -> QWidget:
+        title = {"ELU": "Estado-limite último — ELU", "ELS": "Estado-limite de serviço — ELS"}[state]
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(10)
+        heading = QLabel(title, page)
+        heading.setObjectName("dialogTitle")
+        layout.addWidget(heading)
+        check = QCheckBox(f"Exibir seção {state} no memorial", page)
+        check.setChecked(bool(self._cover_settings.get(f"show_{state.lower()}_section", False)))
+        self.limit_state_section_checks[state] = check
+        layout.addWidget(check)
+        hint = QLabel("O conteúdo desta seção ainda não está disponível.", page)
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         layout.addStretch(1)
         return page
 
@@ -4083,7 +4112,7 @@ class MemorialSettingsDialog(QDialog):
         page.setObjectName("memorialResultsSettings")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(18, 16, 18, 12)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
         heading = QLabel("Resultados", page)
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
@@ -4107,6 +4136,7 @@ class MemorialSettingsDialog(QDialog):
         )
         view_card_layout = QVBoxLayout(view_card)
         view_card_layout.setContentsMargins(12, 10, 12, 10)
+        view_card_layout.setSpacing(8)
         self.results_scene_enabled_check = QCheckBox("Exibir esta vista", view_card)
         view_card_layout.addWidget(self.results_scene_enabled_check)
         self.results_options_widget = QWidget(view_card)
@@ -4130,6 +4160,22 @@ class MemorialSettingsDialog(QDialog):
         self.results_show_tables_check.setChecked(bool(self._cover_settings.get("results_show_tables", False)))
         annexes_layout.addWidget(self.results_show_tables_check)
         layout.addWidget(annexes_group)
+        reactions_group = QGroupBox("Reações de apoio — Característica", view_card)
+        reactions_group.setObjectName("memorialResultsOptionGroup")
+        reactions_group.setStyleSheet(option_group_style)
+        reactions_layout = QVBoxLayout(reactions_group)
+        self.results_show_characteristic_reactions_check = QCheckBox(
+            "Exibir diagramas de forças e momentos nos apoios", reactions_group,
+        )
+        self.results_show_characteristic_reactions_check.setChecked(bool(
+            self._cover_settings.get("results_show_characteristic_reactions", True)
+        ))
+        self.results_show_characteristic_reactions_check.setToolTip(
+            "Inclui diagramas para cada combinação Característica analisada do grupo ativo, "
+            "com forças em kN e momentos em kN·m nos eixos globais. "
+            "As tabelas seguem a opção Exibir tabelas de resultados por combinação."
+        )
+        reactions_layout.addWidget(self.results_show_characteristic_reactions_check)
         self.results_scene_enabled_check.toggled.connect(self.results_options_widget.setEnabled)
         bar_labels = {value: label for label, value in BAR_DIAGRAMS}
         self.results_bar_diagram_checks = {}
@@ -4142,6 +4188,7 @@ class MemorialSettingsDialog(QDialog):
             group.setObjectName("memorialResultsOptionGroup")
             group.setStyleSheet(option_group_style)
             group_layout = QVBoxLayout(group)
+            group_layout.setSpacing(8)
             settings = self._cover_settings.get(key, {})
             for index, diagram in enumerate(diagrams):
                 label = bar_labels.get(diagram, diagram) if key == "results_bar_diagrams" else diagram
@@ -4179,6 +4226,7 @@ class MemorialSettingsDialog(QDialog):
         deformation_layout.addLayout(form)
         self.results_show_deformation_check.toggled.connect(self.results_scale_unit_box.setEnabled)
         options_layout.addWidget(deformation_group)
+        view_card_layout.addWidget(reactions_group)
         self.results_scene_selector.currentTextChanged.connect(self._load_results_scene)
         self._load_results_scene(self.results_scene_selector.currentText())
         layout.addStretch(1)
@@ -4271,6 +4319,7 @@ class MemorialSettingsDialog(QDialog):
         self.object_exclusions_edit.setFixedHeight(70)
         layout.addWidget(self.object_exclusions_edit)
         self._object_custom_text = None
+        layout.addStretch(1)
         return page
 
     def _build_description_settings(self) -> QWidget:
@@ -4291,6 +4340,7 @@ class MemorialSettingsDialog(QDialog):
         self.description_edit.setFixedHeight(100)
         layout.addWidget(self.description_edit)
         self._description_custom_text = None
+        layout.addStretch(1)
         return page
 
     def _build_references_settings(self) -> QWidget:
@@ -4329,6 +4379,7 @@ class MemorialSettingsDialog(QDialog):
             layout.addWidget(check)
         self._references_custom_text = None
         self.references_automatic_button.setEnabled(bool(self._references_overrides))
+        layout.addStretch(1)
         return page
 
     def _reference_toggled(self, key: str, value: bool) -> None:
@@ -4456,6 +4507,7 @@ class MemorialSettingsDialog(QDialog):
         form.setColumnStretch(1, 1)
         form.setColumnStretch(3, 1)
         form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(10)
         self.cover_title_edit = QLineEdit(
             str(self._cover_settings.get("title", "Memorial de cálculo estrutural")), page
         )
@@ -4618,6 +4670,8 @@ class MemorialSettingsDialog(QDialog):
             "object_exclusions": self.object_exclusions_edit.toPlainText().strip(),
             "object_custom_text": self._object_custom_text,
             "conclusions_text": self.conclusions_edit.toPlainText().strip(),
+            **{f"show_{state.lower()}_section": check.isChecked()
+               for state, check in self.limit_state_section_checks.items()},
             "description_text": self.description_edit.toPlainText().strip(),
             "description_custom_text": self._description_custom_text,
             "references_overrides": dict(self._references_overrides),
@@ -4625,6 +4679,7 @@ class MemorialSettingsDialog(QDialog):
             "results_scene_views": copy.deepcopy(self._results_scene_settings),
             **{key: value for key, value in self._results_scene_settings["Completo"].items() if key != "enabled"},
             "results_show_tables": self.results_show_tables_check.isChecked(),
+            "results_show_characteristic_reactions": self.results_show_characteristic_reactions_check.isChecked(),
             "geometry_scene_views": geometry_scene_views,
             "geometry_annexes": {key: check.isChecked() for key, check in self.geometry_annex_checks.items()},
             "actions_scene_views": actions_scene_views,

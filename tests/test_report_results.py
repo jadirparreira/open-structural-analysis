@@ -40,7 +40,7 @@ def test_results_follow_active_group_and_report_only_uses_els():
 
 
 def test_plate_figure_has_light_mesh_and_legible_peak_at_analysis_scale(tmp_path, monkeypatch):
-    from matplotlib.collections import LineCollection
+    from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.figure import Figure
 
     import osa.reports.figures as report_figures
@@ -51,7 +51,8 @@ def test_plate_figure_has_light_mesh_and_legible_peak_at_analysis_scale(tmp_path
         contour=((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)), color='#67a9cf',
     )}
     coordinates = ((0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 1, 0), (1, 1, 0), (2, 1, 0))
-    nodes = {str(i): {'coordinates': point, 'DZ': -0.01} for i, point in enumerate(coordinates)}
+    displacements = (-0.002, -0.01, -0.004, -0.002, -0.01, -0.004)
+    nodes = {str(i): {'coordinates': point, 'DZ': displacements[i]} for i, point in enumerate(coordinates)}
     result = AnalysisResult(model.revision, 'ELS', plate_results={'P1': {
         'nodes': nodes, 'elements': {'a': {'nodes': ('0', '1', '4', '3')},
                                      'b': {'nodes': ('1', '2', '5', '4')}},
@@ -74,14 +75,27 @@ def test_plate_figure_has_light_mesh_and_legible_peak_at_analysis_scale(tmp_path
     assert len(border.get_segments()) == 6
     assert mesh.get_colors()[0, :3].mean() > border.get_colors()[0, :3].mean()
     annotation = next(text for text in axes.texts if text.get_text().startswith('máx.'))
-    assert annotation.get_bbox_patch().get_alpha() == 0.8
+    assert annotation.get_bbox_patch().get_alpha() == 0.88
     assert np.allclose(annotation.get_bbox_patch().get_facecolor()[:3], 1)
     scale_axes = figures[0].axes[1]
     assert scale_axes.get_title() == 'mm'
     assert scale_axes.title.get_fontweight() == 'normal'
     assert all(label.get_fontweight() == 'normal' for label in scale_axes.get_yticklabels())
     from matplotlib.colors import to_rgb
-    assert np.allclose(axes.patches[0].get_facecolor()[:3], to_rgb('#c9d1d9'))
+    assert not axes.patches
+    faces = next(item for item in axes.collections if isinstance(item, PolyCollection))
+    assert np.allclose(faces.get_facecolors()[0, :3], to_rgb('#c9d1d9'))
+    view = report_figures.default_view(model)
+    for element in result.plate_results['P1']['elements'].values():
+        vertices = np.array([nodes[name]['coordinates'] for name in element['nodes']], dtype=float)
+        vertices[:, 2] += 30 * np.array([nodes[name]['DZ'] for name in element['nodes']])
+        expected = view.project(vertices)
+        assert any(np.allclose(path.vertices[:-1], expected) for path in faces.get_paths())
+    assert len(axes.lines) == 1 and 2 <= len(axes.lines[0].get_xydata()) <= 3
+    figures[0].canvas.draw()
+    renderer = figures[0].canvas.get_renderer()
+    label_box = annotation.get_bbox_patch().get_window_extent(renderer)
+    assert not label_box.overlaps(scale_axes.get_tightbbox(renderer))
     assert [label.get_text() for label in scale_axes.get_yticklabels()][-1] == '10,000'
     assert scale_axes.get_position().height > scale_axes.get_position().width
     from osa.rendering.result_color_map import RESULT_COLOR_STOPS
@@ -94,7 +108,7 @@ def test_plate_figure_has_light_mesh_and_legible_peak_at_analysis_scale(tmp_path
     hidden_axes = figures[-1].axes[0]
     assert not hidden_axes.patches
     assert not hidden_axes.texts
-    assert all(isinstance(item, LineCollection) for item in hidden_axes.collections)
+    assert all(isinstance(item, (LineCollection, PolyCollection)) for item in hidden_axes.collections)
 
 
 
@@ -160,7 +174,7 @@ def test_elu_force_figures_precede_one_combined_els_deformation(mixed_results_mo
             result.member_results['B2'] = {'samples': [
                 {**sample, 'x': sample['x'] * 5} for sample in result.member_results['B1']['samples']
             ]}
-    builder = StructureReportBuilder(model)
+    builder = StructureReportBuilder(model, ReportOptions(results_show_characteristic_reactions=False))
     stages = []
     tex = builder._results_section(tmp_path / 'fig', stages.append)
     assert tex.count(r'\section{Resultados}') == 1
@@ -178,7 +192,7 @@ def test_elu_force_figures_precede_one_combined_els_deformation(mixed_results_mo
     assert len(stages) == 21
     # The ELU figures still appear when no service results exist.
     model.analysis_results = model.analysis_results[:1]
-    builder = StructureReportBuilder(model)
+    builder = StructureReportBuilder(model, ReportOptions(results_show_characteristic_reactions=False))
     assert builder.deformed_combinations() == ()
     assert builder.results['ELU ativa'].plate_results
     def rendered(*_args, **_kwargs):
@@ -253,6 +267,23 @@ def test_force_figures_use_analysis_local_axes_signs_and_plate_interpolation(mix
     assert len(labels) == 2
     assert any('máx. 2 kN·m' in label for label in labels)
     assert any('mín. -4 kN·m' in label for label in labels)
+    from itertools import pairwise
+
+    from osa.reports.label_routing import segment_intersects_box, segments_conflict
+
+    figure = captured[-1]
+    figure.canvas.draw()
+    axes = figure.axes[0]
+    renderer = figure.canvas.get_renderer()
+    boxes = [text.get_bbox_patch().get_window_extent(renderer) for text in axes.texts]
+    legend_box = axes.get_legend().get_window_extent(renderer)
+    paths = [axes.transData.transform(line.get_xydata()) for line in axes.lines]
+    assert len(paths) == 2 and all(2 <= len(path) <= 3 for path in paths)
+    assert not boxes[0].overlaps(boxes[1])
+    for box in boxes:
+        assert not box.overlaps(legend_box)
+        assert not any(segment_intersects_box(a, b, box) for path in paths for a, b in pairwise(path))
+    assert not any(segments_conflict(a, b, c, d) for a, b in pairwise(paths[0]) for c, d in pairwise(paths[1]))
     for member in result.member_results.values():
         member['samples'] = [{'x': 0, 'axial': 0}, {'x': 4, 'axial': 0}]
     assert render_bar_diagram(model, result, tmp_path / 'zero.png', 'Normal')['max'] == 0
@@ -277,6 +308,7 @@ def test_results_render_only_selected_diagrams(mixed_results_model, tmp_path, mo
         results_bar_diagrams={name: name == 'Torsor' for name in result_figures.BAR_RESULT_DIAGRAMS},
         results_plate_diagrams={name: name == 'Cortante X (Qx)' for name in result_figures.PLATE_RESULT_DIAGRAMS},
         results_show_deformation=False,
+        results_show_characteristic_reactions=False,
     )
     builder = StructureReportBuilder(mixed_results_model, options)
     tex = builder._results_section(tmp_path)
@@ -328,7 +360,7 @@ def test_result_visibility_views_filter_samples_and_keep_deformations_last(mixed
     def deformation(view, result, path, **kwargs):
         calls.append(('deformation', set(view.bars), set(result.member_results)))
         files.append(path.name)
-        assert kwargs['show_undeformed'] is True
+        assert kwargs['show_undeformed'] is False
         assert kwargs['show_max_displacement'] is True
         assert kwargs['scale'] == (50 if 'B1' in view.bars else 80)
         assert set(view.plates) == set(result.plate_results)
@@ -336,7 +368,10 @@ def test_result_visibility_views_filter_samples_and_keep_deformations_last(mixed
     monkeypatch.setattr(result_figures, 'render_bar_diagram', bar)
     monkeypatch.setattr(result_figures, 'render_plate_diagram', plate)
     monkeypatch.setattr(figures, 'render_deformed_shape', deformation)
-    options = ReportOptions(results_scene_views=settings, results_show_undeformed=False, results_show_max_displacement=False)
+    options = ReportOptions(
+        results_scene_views=settings, results_show_undeformed=False, results_show_max_displacement=False,
+        results_show_characteristic_reactions=False,
+    )
     tex = StructureReportBuilder(model, options)._results_section(tmp_path)
     assert calls == [
         ('bar', {'B1', 'B2'}, {'B1', 'B2'}), ('bar', {'B2'}, {'B2'}),

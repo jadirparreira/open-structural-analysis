@@ -12,6 +12,7 @@ from osa.rendering.result_color_map import RESULT_COLOR_STOPS, result_colors
 from osa.rendering.result_renderer import ResultRenderer
 
 from . import figures
+from .action_figures import _add_nonoverlapping_labels
 
 # Keep the same order, units, local axes and signs as the analysis palette.
 BAR_RESULT_DIAGRAMS = tuple(ResultRenderer.DIAGRAMS)
@@ -46,6 +47,7 @@ def _bar_diagram_data(model, result, diagram):
 def render_bar_diagram(model, result, destination, diagram, *, view=None):
     """Signed force bands over the analytic model; sampled values remain in kN/kN·m."""
     import matplotlib
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.lines import Line2D
 
@@ -63,8 +65,9 @@ def render_bar_diagram(model, result, destination, diagram, *, view=None):
     with matplotlib.rc_context(figures._RC):
         figure = figures._figure(aspect, max_height_cm=9.0)
         axes = figures._setup_axes(figure, projected, colorbar=False, bottom=0.09)
+        members, plates = figures._member_polylines(model), figures._plate_polygons(model)
         figures._draw_model_elements(
-            axes, model, view, figures._member_polylines(model), figures._plate_polygons(model),
+            axes, model, view, members, plates,
             color_override='#c9d1d9',
         )
         polygons, colors, outlines = [], [], []
@@ -95,16 +98,25 @@ def render_bar_diagram(model, result, destination, diagram, *, view=None):
                     extremes[kind] = (value, curve[index])
         axes.add_collection(PolyCollection(polygons, facecolors=colors, edgecolors='none', alpha=0.22, zorder=2))
         axes.add_collection(LineCollection(outlines, colors=colors, linewidths=0.7, zorder=3))
-        for kind, (value, position) in extremes.items():
-            axes.annotate(
-                f'{kind} {ResultRenderer._format_value(value, unit)}',
-                view.project(np.array([position]))[0], xytext=(3, 5 if value > 0 else -9),
-                textcoords='offset points', fontsize=6, color='#24292f', zorder=4,
-                bbox={'boxstyle': 'round,pad=0.2', 'facecolor': 'white', 'edgecolor': 'none', 'alpha': 0.8},
-            )
-        axes.legend(
+        legend = axes.legend(
             handles=[Line2D([], [], color=positive, label='Positivo'), Line2D([], [], color=negative, label='Negativo')],
             loc='upper center', bbox_to_anchor=(0.5, 0), ncol=2, frameon=False, fontsize=7,
+        )
+        FigureCanvasAgg(figure)
+        figure.canvas.draw()
+        legend_box = legend.get_window_extent(figure.canvas.get_renderer()).padded(3)
+        legend_corners = axes.transData.inverted().transform(np.array((
+            (legend_box.x0, legend_box.y0), (legend_box.x1, legend_box.y0),
+            (legend_box.x1, legend_box.y1), (legend_box.x0, legend_box.y1),
+        )))
+        labels = [(view.project(np.array([position]))[0],
+                   f'{kind} {ResultRenderer._format_value(value, unit)}')
+                  for kind, (value, position) in extremes.items()]
+        model_lines = [view.project(points) for _name, points, _values in members]
+        model_surfaces = [view.project(points[:-1]) for points, _values in plates]
+        _add_nonoverlapping_labels(
+            figure, axes, labels,
+            [*model_lines, *outlines], [*model_surfaces, *polygons, legend_corners],
         )
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)

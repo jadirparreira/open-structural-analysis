@@ -406,13 +406,16 @@ def render_deformed_shape(
     *,
     scale: float | None = None,
     view: View | None = None,
-    show_undeformed: bool = True,
+    show_undeformed: bool = False,
     show_max_displacement: bool = True,
 ) -> dict[str, float | str | None]:
     """Desenha a deformada de uma combinação colorida pelo deslocamento total (mm)."""
     import matplotlib
-    from matplotlib.collections import LineCollection
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.colors import ListedColormap, Normalize
+
+    from .action_figures import _add_nonoverlapping_labels
 
     view = view or default_view(model)
     maximum_m, maximum_label, peak_base, peak_vector = displacement_peak(model, result)
@@ -420,10 +423,12 @@ def render_deformed_shape(
     original_members = _member_polylines(model) if show_undeformed else []
     original_plates = _plate_polygons(model) if show_undeformed else []
     undeformed = original_members + [("", points, values) for points, values in original_plates]
+    deformed_plates = _plate_polygons(model, result, scale)
     plate_edges = _deformed_plate_edges(result, scale)
     deformed = _member_polylines(model, result.member_results, scale)
     point_groups = [points for _, points, _ in undeformed + deformed]
     point_groups.extend(points for points, _, _ in plate_edges)
+    point_groups.extend(points for points, _values in deformed_plates)
     all_points = np.vstack(point_groups or [np.zeros((1, 3))])
     projected_all = view.project(all_points)
     span = np.ptp(projected_all, axis=0)
@@ -441,12 +446,17 @@ def render_deformed_shape(
         line_radius = max(float(span.max()), 1e-6) / (figure.get_figwidth() * 72 * 0.83) * 0.85
         plate_edges = _visible_plate_edges(
             plate_edges, original_members + deformed,
-            _plate_polygons(model, result, scale), view, line_radius,
+            deformed_plates, view, line_radius,
         )
         if show_undeformed:
             _draw_model_elements(
                 axes, model, view, original_members, original_plates, color_override="#c9d1d9",
             )
+        if deformed_plates:
+            camera = -view.axes()[2]
+            order = np.argsort([np.mean(points[:-1] @ camera) for points, _values in deformed_plates])
+            faces = [view.project(deformed_plates[index][0][:-1]) for index in order]
+            axes.add_collection(PolyCollection(faces, facecolors="#c9d1d9", edgecolors="none", alpha=0.6, zorder=0))
         segments, values = [], []
         for _, points, magnitudes in deformed:
             projected = view.project(points)
@@ -472,12 +482,23 @@ def render_deformed_shape(
         if show_max_displacement and peak_base is not None and maximum_mm > 0:
             position = view.project(np.array([peak_base + scale * peak_vector]))[0]
             axes.scatter([position[0]], [position[1]], s=10, color="#24292f", zorder=5)
-            axes.annotate(
-                f"máx. {_decimal(maximum_mm, 2)} mm", xy=position, xytext=(6, 6),
-                textcoords="offset points", fontsize=7, color="#24292f", zorder=6,
-                bbox={"boxstyle": "round,pad=0.3", "facecolor": "white", "edgecolor": "none", "alpha": 0.8},
+        FigureCanvasAgg(figure)
+        scale_axes = _draw_result_scale(figure, colormap, (0, norm.vmax), "mm")
+        if show_max_displacement and peak_base is not None and maximum_mm > 0:
+            figure.canvas.draw()
+            scale_box = scale_axes.get_tightbbox(figure.canvas.get_renderer()).padded(4)
+            scale_corners = axes.transData.inverted().transform(np.array((
+                (scale_box.x0, scale_box.y0), (scale_box.x1, scale_box.y0),
+                (scale_box.x1, scale_box.y1), (scale_box.x0, scale_box.y1),
+            )))
+            model_lines = [view.project(points) for _name, points, _values in original_members + deformed]
+            model_lines.extend(view.project(points) for points, _magnitude, _boundary in plate_edges)
+            model_surfaces = [view.project(points[:-1]) for points, _values in original_plates]
+            model_surfaces.extend(view.project(points[:-1]) for points, _values in deformed_plates)
+            _add_nonoverlapping_labels(
+                figure, axes, [(position, f"máx. {_decimal(maximum_mm, 2)} mm")],
+                model_lines, [*model_surfaces, scale_corners],
             )
-        _draw_result_scale(figure, colormap, (0, norm.vmax), "mm")
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(destination, format=destination.suffix.lstrip(".") or "pdf")

@@ -54,6 +54,7 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     assert all(check.isChecked() for check in dialog.results_bar_diagram_checks.values())
     assert all(check.isChecked() for check in dialog.results_plate_diagram_checks.values())
     assert dialog.results_show_deformation_check.isChecked()
+    assert dialog.results_show_characteristic_reactions_check.isChecked()
     assert dialog.results_scale_input.buttonSymbols() == QAbstractSpinBox.ButtonSymbols.NoButtons
     assert not hasattr(dialog, "results_table_mode_selector")
     assert dialog.results_scale_input.text() == "50"
@@ -61,6 +62,7 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     dialog.results_bar_diagram_checks["Normal"].setChecked(False)
     dialog.results_plate_diagram_checks["Von Mises máximo (σvm,máx)"].setChecked(False)
     dialog.results_show_deformation_check.setChecked(False)
+    dialog.results_show_characteristic_reactions_check.setChecked(False)
     assert not dialog.results_scale_input.isEnabled()
     assert dialog.results_scale_input.value() == 50
     dialog.results_scale_input.setValue(60)
@@ -104,6 +106,7 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     assert reopened.results_bar_diagram_checks["Torsor"].isChecked()
     assert not reopened.results_plate_diagram_checks["Von Mises máximo (σvm,máx)"].isChecked()
     assert not reopened.results_show_deformation_check.isChecked()
+    assert not reopened.results_show_characteristic_reactions_check.isChecked()
     assert reopened.results_scale_input.value() == 60
     reopened.results_scene_selector.setCurrentText("Pavimento 1")
     assert reopened.results_scene_enabled_check.isChecked()
@@ -138,7 +141,8 @@ def test_geometry_settings_defaults_persistence_and_preview_export(analyzed_meza
     assert captured[0].results_bar_diagrams["Torsor"]
     assert not captured[0].results_plate_diagrams["Von Mises máximo (σvm,máx)"]
     assert not captured[0].results_show_deformation
-    assert captured[0].results_show_undeformed
+    assert not captured[0].results_show_characteristic_reactions
+    assert not captured[0].results_show_undeformed
     assert captured[0].results_show_max_displacement
     assert captured[0].deformation_scale == 40
     assert not hasattr(captured[0], "results_table_mode")
@@ -452,13 +456,14 @@ def test_structure_report_has_reference_sections_tables_and_generated_figures(an
     for heading in (
         "Objeto", "Descrição da estrutura", "Geometria", "Referências", "Materiais",
         "Modelo e critérios de cálculo", "Ações e combinações", "Combinações", "Resultados",
-        "Estado-limite último — ELU", "Estado-limite de serviço — ELS",
         "Quantitativo de material",
     ):
         assert f"\\section{{{heading}}}" in tex or f"\\subsection{{{heading}}}" in tex
     assert r"\usepackage{booktabs}" in tex and r"\pageref{LastPage}" in tex and r"\tableofcontents" in tex
     assert r"\NOK" in tex and r"\OK" in tex
-    assert tex.count("Não disponível nesta versão.") == 2
+    assert "Não disponível nesta versão." not in tex
+    assert "\\section{Estado-limite último — ELU}" not in tex
+    assert "\\section{Estado-limite de serviço — ELS}" not in tex
     assert r"\ref{tab:elu}" not in tex and r"\ref{tab:els}" not in tex
     assert "W 310 x 44.5" in tex and "Combinação 03" in tex
     assert r"\lfoot{\footnotesize Mezanino metálico}" in tex
@@ -522,6 +527,36 @@ def test_geometry_fits_two_analytical_or_executive_figures_per_page(
     assert [text.count("Figura") for text in texts if "Figura" in text] == [2, 2]
     assert document.pageCount() == (3 if preceding_content else 2)
     assert all("As vistas a seguir" in text for text in texts if "Geometria" in text)
+    document.close()
+    app.processEvents()
+
+
+@pytest.mark.skipif(latex.find_latex_engine() is None, reason="nenhum compilador LaTeX disponível")
+def test_geometry_next_scene_starts_in_remaining_page_space(analyzed_mezanino, tmp_path):
+    from copy import copy
+    from PySide6.QtPdf import QPdfDocument
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    model = copy(analyzed_mezanino)
+    model.scene_views = {"Completo": (), "Mezanino": ()}
+    builder = StructureReportBuilder(model, ReportOptions(geometry_scene_views={
+        "Completo": {"views": ["top"], "model_mode": "analytic"},
+        "Mezanino": {"views": ["isometric", "top"], "model_mode": "analytic"},
+    }))
+    figures_folder = tmp_path / "fig"
+    figures_folder.mkdir()
+    path = tmp_path / "geometria.tex"
+    path.write_text(
+        builder._preamble() + "\n\\begin{document}\n"
+        + builder._geometry_section(figures_folder) + "\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    document = QPdfDocument()
+    assert document.load(str(latex.compile_latex(path))) == QPdfDocument.Error.None_
+    texts = [document.getAllText(page).text() for page in range(document.pageCount())]
+    assert [text.count("Figura") for text in texts] == [2, 1]
+    assert "Mezanino" in texts[0]
     document.close()
     app.processEvents()
 

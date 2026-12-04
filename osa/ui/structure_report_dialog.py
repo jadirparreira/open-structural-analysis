@@ -149,6 +149,8 @@ class StructureReportDialog(QDialog):
             deformed_combinations=combinations[:MAX_DEFORMED_FIGURES],
             deformation_scale=self._deformation_scale,
             conclusions_text=str(self._results_settings.get("conclusions_text", "")),
+            show_elu_section=bool(self._results_settings.get("show_elu_section", False)),
+            show_els_section=bool(self._results_settings.get("show_els_section", False)),
             results_scene_views=dict(self._results_settings.get("results_scene_views", {})),
             results_bar_diagrams=dict(self._results_settings.get("results_bar_diagrams", {})),
             results_plate_diagrams=dict(self._results_settings.get("results_plate_diagrams", {})),

@@ -1,9 +1,11 @@
 """Vector analytical model illustrations with the application's action symbols."""
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 
 from . import figures
+from .label_routing import place_callouts
 
 
 class _ActionMeshCollector:
@@ -52,26 +54,6 @@ def _group_label_positions(positions, labels, span):
     ]
 
 
-def _segment_intersects_box(first, second, box):
-    """Liang–Barsky segment/rectangle intersection in display coordinates."""
-    dx, dy = second - first
-    low, high = 0.0, 1.0
-    for p, q in ((-dx, first[0] - box.x0), (dx, box.x1 - first[0]),
-                 (-dy, first[1] - box.y0), (dy, box.y1 - first[1])):
-        if abs(p) < 1e-12:
-            if q < 0:
-                return False
-            continue
-        ratio = q / p
-        if p < 0:
-            low = max(low, ratio)
-        else:
-            high = min(high, ratio)
-        if low > high:
-            return False
-    return True
-
-
 def _point_in_polygon(point, polygon):
     x, y = point
     inside = False
@@ -105,7 +87,7 @@ def _nearest_point_on_load(point, action_lines, action_surfaces):
             if distance < best_distance:
                 best_point, best_distance = candidate, distance
     for line in action_lines:
-        for first, second in zip(line[:-1], line[1:]):
+        for first, second in pairwise(line):
             vector = second - first
             length_squared = float(np.dot(vector, vector))
             ratio = 0.0 if length_squared <= 1e-12 else float(np.dot(point - first, vector) / length_squared)
@@ -117,111 +99,52 @@ def _nearest_point_on_load(point, action_lines, action_surfaces):
 
 
 def _add_nonoverlapping_labels(figure, axes, labels, line_obstacles, polygon_obstacles):
-    """Place labels in clear space and connect each one to its load location."""
+    """Reposition all callouts together, allowing at most one bend per indicator."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.transforms import Bbox
+    from matplotlib.lines import Line2D
 
     FigureCanvasAgg(figure)
-    artists = []
-    anchors = []
-    for (x, y), label in labels:
-        anchor = np.array((x, y), dtype=float)
-        anchors.append(anchor)
-        artists.append(axes.annotate(
-            label, anchor, xytext=anchor, textcoords="data",
-            ha="center", va="center", fontsize=6.4, zorder=8,
-            arrowprops={"arrowstyle": "-", "color": "#6e7781", "lw": 0.35,
-                        "shrinkA": 4, "shrinkB": 4},
-            bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#d0d7de",
-                  "linewidth": 0.35, "alpha": 0.88},
-            annotation_clip=False, clip_on=False,
-        ))
+    artists = [axes.text(
+        *anchor, label, ha="center", va="center", fontsize=6.4, zorder=8,
+        bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "#d0d7de",
+              "linewidth": 0.35, "alpha": 0.88}, clip_on=False,
+    ) for anchor, label in labels]
     if not artists:
-        return
-
-    figure.canvas.draw()
-    renderer = figure.canvas.get_renderer()
-    transform = axes.transData
-    inverse = transform.inverted()
-    bounds = figure.bbox
-    placed = []
-    screen_segments = []
-    for line in line_obstacles:
-        points = transform.transform(np.asarray(line, dtype=float))
-        screen_segments.extend(zip(points[:-1], points[1:]))
-    segments = np.asarray(screen_segments, dtype=float).reshape((-1, 2, 2))
-    if len(segments):
-        segment_lows = segments.min(axis=1) - 2
-        segment_highs = segments.max(axis=1) + 2
-    else:
-        segment_lows = segment_highs = np.empty((0, 2), dtype=float)
-    screen_polygons = []
-    for polygon in polygon_obstacles:
-        points = transform.transform(np.asarray(polygon, dtype=float))
-        screen_polygons.append((points, np.min(points, axis=0), np.max(points, axis=0)))
-    directions = np.array((
-        (0, 1), (0, -1), (1, 0), (-1, 0),
-        (1, 1), (-1, 1), (1, -1), (-1, -1),
-        (2, 1), (-2, 1), (2, -1), (-2, -1),
-        (1, 2), (-1, 2), (1, -2), (-1, -2),
-    ), dtype=float)
-    directions /= np.linalg.norm(directions, axis=1)[:, None]
-    for artist, anchor in zip(artists, anchors):
-        patch = artist.get_bbox_patch()
-        box = patch.get_window_extent(renderer)
-        width, height = box.width, box.height
-        center = transform.transform(anchor)
-        offsets = [
-            direction * distance
-            for distance in range(20, 361, 10)
-            for direction in directions
-        ]
-        chosen = None
-        for offset in offsets:
-            candidate = Bbox.from_bounds(
-                center[0] + offset[0] - width / 2 - 2,
-                center[1] + offset[1] - height / 2 - 2,
-                width + 4, height + 4,
-            )
-            if (candidate.x0 < bounds.x0 or candidate.x1 > bounds.x1
-                    or candidate.y0 < bounds.y0 or candidate.y1 > bounds.y1):
-                continue
-            if any(candidate.overlaps(previous) for previous in placed):
-                continue
-            padded = Bbox.from_extents(candidate.x0 - 3, candidate.y0 - 3,
-                                       candidate.x1 + 3, candidate.y1 + 3)
-            segment_indices = np.flatnonzero(
-                (segment_highs[:, 0] >= padded.x0) & (segment_lows[:, 0] <= padded.x1)
-                & (segment_highs[:, 1] >= padded.y0) & (segment_lows[:, 1] <= padded.y1)
-            )
-            if any(_segment_intersects_box(segments[index, 0], segments[index, 1], padded)
-                   for index in segment_indices):
-                continue
-            blocked_by_surface = False
-            corners = ((padded.x0, padded.y0), (padded.x0, padded.y1),
-                       (padded.x1, padded.y0), (padded.x1, padded.y1))
-            for polygon, polygon_low, polygon_high in screen_polygons:
-                if (polygon_high[0] < padded.x0 or polygon_low[0] > padded.x1
-                        or polygon_high[1] < padded.y0 or polygon_low[1] > padded.y1):
-                    continue
-                if (np.any((polygon[:, 0] >= padded.x0) & (polygon[:, 0] <= padded.x1)
-                           & (polygon[:, 1] >= padded.y0) & (polygon[:, 1] <= padded.y1))
-                        or any(_point_in_polygon(corner, polygon) for corner in corners)
-                        or any(_segment_intersects_box(first, second, padded)
-                               for first, second in zip(polygon, np.roll(polygon, -1, axis=0)))):
-                    blocked_by_surface = True
-                    break
-            if blocked_by_surface:
-                continue
-            chosen = offset
-            placed.append(candidate)
+        return []
+    best = None
+    for attempt in range(3):
+        figure.canvas.draw()
+        renderer = figure.canvas.get_renderer()
+        transform = axes.transData
+        anchors = transform.transform(np.array([anchor for anchor, _label in labels]))
+        sizes = np.array([(artist.get_bbox_patch().get_window_extent(renderer).width,
+                           artist.get_bbox_patch().get_window_extent(renderer).height) for artist in artists])
+        segments = [segment for line in line_obstacles for segment in pairwise(transform.transform(line))]
+        polygons = [transform.transform(polygon) for polygon in polygon_obstacles]
+        layout, quality = place_callouts(anchors, sizes, figure.bbox, segments, polygons)
+        if best is None or quality < best[0]:
+            best = quality, layout, axes.get_xlim(), axes.get_ylim()
+        # Model-edge overlaps are secondary once text and indicators are clear.
+        if quality[:3] == (0, 0, 0):
             break
-        if chosen is None:
-            # Prefer a visible callout over drawing text across a model element
-            # if the available page area is exceptionally dense.
-            chosen = directions[0] * 360
-        artist.set_position(inverse.transform(center + chosen))
+        for get_limits, set_limits in ((axes.get_xlim, axes.set_xlim), (axes.get_ylim, axes.set_ylim)):
+            low, high = get_limits()
+            margin = (high - low) * 0.08
+            set_limits(low - margin, high + margin)
+    _quality, layout, xlim, ylim = best
+    axes.set_xlim(xlim)
+    axes.set_ylim(ylim)
     figure.canvas.draw()
+    inverse = axes.transData.inverted()
+    result = []
+    for artist, (position, route) in zip(artists, layout):
+        artist.set_position(inverse.transform(position))
+        connector = Line2D(*inverse.transform(route).T, color="#6e7781", lw=0.35, zorder=7,
+                           solid_capstyle="round", solid_joinstyle="round", clip_on=False)
+        axes.add_artist(connector)
+        result.append((artist, connector))
+    figure.canvas.draw()
+    return result
 
 
 def render_action_model(model, destination, *, view=None, show_labels=True):

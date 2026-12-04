@@ -14,7 +14,7 @@ O solver trabalha em m e kN. E e G são armazenados em kN/m²; peso específico 
 
 ## Aços acrescentados
 
-Os sete novos registros usam E = 200 000 MPa, G = 76 900 MPa, ν = 0,3 e peso específico de 76,9822025 kN/m³, correspondente a 7 850 kg/m³ com g = 9,80665 m/s², seguindo os parâmetros elásticos já adotados no catálogo. fy e fu são os limites mínimos da especificação ou do produto indicado.
+Todos os 13 aços do catálogo, incluindo os sete novos registros, usam E = 200 000 MPa, G = 76 900 MPa, ν = 0,3 e peso específico de 78,5 kN/m³. O peso específico é o valor adotado para o cálculo do peso próprio. fy e fu são os limites mínimos da especificação ou do produto indicado.
 
 | Material | fy (MPa) | fu (MPa) | Referência de uso |
 | --- | ---: | ---: | --- |
