@@ -32,6 +32,7 @@ from .axes_panel import AxesPanel
 from .calculation_properties_panel import CalculationPropertiesPanel
 from .node_components_dialog import NodeComponentsDialog
 from .command_bar import CommandBar, CommandHistory
+from .verification_calculator import CalculatorTopPalette, VerificationCalculator
 from .common import *
 from .dialogs import (
     PROJECT_MANUAL_URL,
@@ -168,6 +169,7 @@ class MainWindow(QMainWindow):
         self._verification_restraint_angle_degrees: float | None = None
         self._verification_result_ids: tuple[int, ...] | None = None
         self._verification_memorial_mode = False
+        self._verification_calculator_mode = False
         self._report_preview_key = None
         self._report_preview_pending_key = None
         self._report_preview_temporary_directory = None
@@ -222,6 +224,9 @@ class MainWindow(QMainWindow):
         self._pending_action_launch: tuple[str, str, dict[str, tuple[float, ...]]] | None = None
         self._member_direction_normalization_enabled = True
         self._program_settings = QSettings("OpenStructuralAnalysis", "OpenStructuralAnalysis")
+        self._command_history_enabled = self._program_settings.value(
+            "commands/historyEnabled", True, type=bool,
+        )
         self._face_intersection_edges_enabled = self._program_settings.value(
             "video/showFaceIntersectionEdges", False, type=bool,
         )
@@ -278,6 +283,22 @@ class MainWindow(QMainWindow):
         self.structure_report_preview.document_ready.connect(self._structure_report_preview_document_ready)
         self.structure_report_preview.document_failed.connect(self._structure_report_preview_failed)
         self.view_stack.addWidget(self.structure_report_preview)
+        self.verification_calculator = VerificationCalculator(self.model, shell)
+        self.view_stack.addWidget(self.verification_calculator)
+        self.verification_model_info = QWidget(self.view_stack)
+        self.verification_model_info.setObjectName("modelInfoOverlay")
+        self.verification_model_info.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        info_layout = QVBoxLayout(self.verification_model_info)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.setSpacing(0)
+        caption = QLabel("Modelo", self.verification_model_info)
+        caption.setObjectName("propertySection")
+        info_layout.addWidget(caption)
+        self.verification_model_name = QLabel(self.scene.model_name, self.verification_model_info)
+        self.verification_model_name.setObjectName("modelNameOverlay")
+        info_layout.addWidget(self.verification_model_name)
+        self.verification_model_info.hide()
+        self.view_stack.currentChanged.connect(self._update_verification_model_info)
         shell_layout.addWidget(self.title_bar)
         shell_layout.addWidget(self.view_stack, 1)
         self.window_frame.body.addWidget(shell)
@@ -432,6 +453,8 @@ class MainWindow(QMainWindow):
         self.top_icon_palette.reposition()
         self.verification_top_palette = VerificationTopPalette(self)
         self.verification_top_palette.reposition()
+        self.calculator_top_palette = CalculatorTopPalette(self)
+        self.calculator_top_palette.reposition()
         self.verification_mode_palette = VerificationModePalette(self)
         self.verification_mode_palette.reposition()
         self.memorial_top_palette = MemorialTopPalette(self)
@@ -836,6 +859,8 @@ class MainWindow(QMainWindow):
             )
             return
         self.model.analysis_results = list(results)
+        if self.verification_calculator.isVisible():
+            self.verification_calculator.refresh()
         self.refresh_analysis_palette()
         self.refresh_selected_property_panel(self.palette.active_group)
         self.processing_panel.succeed()
@@ -878,52 +903,72 @@ class MainWindow(QMainWindow):
         dialog.exec()
         self.set_plate_result_display_mode(dialog.selected_plate_result_display_mode)
 
-    def set_verification_memorial_mode(self, active: bool) -> None:
-        """Show the general report preview instead of the verification model."""
-        active = bool(active)
-        self._verification_memorial_mode = active
-        if hasattr(self, "verification_mode_palette"):
-            self.verification_mode_palette.set_memorial_mode(active)
-        if self.view_stack.currentWidget() is self.home:
-            if hasattr(self, "memorial_top_palette"):
-                self.memorial_top_palette.set_memorial_visible(False)
-            return
-        if hasattr(self, "memorial_top_palette"):
-            self.memorial_top_palette.set_memorial_visible(active)
+    @property
+    def command_history_enabled(self) -> bool:
+        return self._command_history_enabled
 
-        if active:
-            self.view_stack.setCurrentWidget(self.structure_report_preview)
-            self.verification_top_palette.hide()
-            self.properties.hide()
-            for control in (
-                self.navigation_button,
-                self.sloped_plane_button,
-                self.sloped_plane_right_button,
-                self.previous_plane_button,
-                self.plane_change_button,
-                self.next_plane_button,
-            ):
-                control.hide()
-            self._ensure_structure_report_preview()
-            return
+    def set_command_history_enabled(self, enabled: bool) -> None:
+        self._command_history_enabled = bool(enabled)
+        self._program_settings.setValue("commands/historyEnabled", self._command_history_enabled)
+        self._program_settings.sync()
+        if not enabled:
+            self.history._timer.stop()
+            self.history._animation.stop()
+            self.history.hide()
+        elif self.command_bar.isVisible() and self.command_bar.input.hasFocus():
+            self.history.show_history()
 
-        if self.view_stack.currentWidget() is self.structure_report_preview:
-            self.view_stack.setCurrentWidget(self.scene)
-        self.verification_top_palette.set_verification_visible(
-            self.palette.active_group == "Memorial"
+    def _update_verification_model_info(self, _index: int = 0) -> None:
+        visible = self.view_stack.currentWidget() in (
+            self.verification_calculator, self.structure_report_preview,
         )
-        if self.palette.active_group == "Memorial":
-            for control in (
-                self.navigation_button,
-                self.sloped_plane_button,
-                self.sloped_plane_right_button,
-                self.previous_plane_button,
-                self.plane_change_button,
-                self.next_plane_button,
-            ):
-                control.show()
+        self.verification_model_name.setText(self.scene.model_name)
+        self.verification_model_info.adjustSize()
+        self.verification_model_info.move(20, 14)
+        self.verification_model_info.setVisible(visible)
+        if visible:
+            self.verification_model_info.raise_()
+
+    def set_verification_memorial_mode(self, active: bool) -> None:
+        self.set_verification_mode("memorial" if active else "model")
+
+    def set_verification_mode(self, mode: str) -> None:
+        """Keep the verification shell available around each workspace."""
+        if mode not in {"model", "calculator", "memorial"}:
+            raise ValueError(f"Modo de verificação inválido: {mode}")
+        self._verification_memorial_mode = mode == "memorial"
+        self._verification_calculator_mode = mode == "calculator"
+        self.verification_mode_palette.set_mode(mode)
+        if self.view_stack.currentWidget() is self.home:
+            self.memorial_top_palette.set_memorial_visible(False)
+            return
+        verification_active = self.palette.active_group == "Memorial"
+        self.memorial_top_palette.set_memorial_visible(verification_active and mode == "memorial")
+        self.verification_top_palette.set_verification_visible(verification_active and mode == "model")
+        self.calculator_top_palette.set_calculator_visible(verification_active and mode == "calculator")
+        workspace = {
+            "model": self.scene,
+            "calculator": self.verification_calculator,
+            "memorial": self.structure_report_preview,
+        }[mode]
+        self.view_stack.setCurrentWidget(workspace)
+        for control in (
+            self.navigation_button,
+            self.sloped_plane_button,
+            self.sloped_plane_right_button,
+            self.previous_plane_button,
+            self.plane_change_button,
+            self.next_plane_button,
+        ):
+            control.setVisible(mode == "model")
+        if mode != "model":
+            self.properties.hide()
+            self.close_calculation_properties_panel(self.properties._calculation_properties_button)
+        elif verification_active:
             self._reposition_navigation_button()
             self.refresh_selected_property_panel("Memorial")
+        if mode == "memorial":
+            self._ensure_structure_report_preview()
 
     def export_structure_report_preview_pdf(self) -> None:
         """Save the currently displayed general report PDF to a user-selected path."""
@@ -2865,6 +2910,7 @@ class MainWindow(QMainWindow):
         self.scene.set_model_name(name)
         if hasattr(self, "project_sheet_workspace"):
             self.project_sheet_workspace.set_model_name(self.scene.model_name)
+        self._update_verification_model_info()
 
     def confirm_remove_project_sheet(self, name: str) -> bool:
         dialog = RemoveProjectSheetDialog(name, self)
@@ -4659,6 +4705,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "top_icon_palette"):
             self.top_icon_palette.reposition()
             self.verification_top_palette.reposition()
+        if hasattr(self, "calculator_top_palette"):
+            self.calculator_top_palette.reposition()
         if hasattr(self, "member_property_copy_panel") and self.member_property_copy_panel.isVisible():
             self.member_property_copy_panel.reposition()
         if hasattr(self, "action_top_palette"):
@@ -4731,6 +4779,8 @@ class MainWindow(QMainWindow):
             self.processing_panel.reposition()
         if hasattr(self, "verification_panel") and self.verification_panel.isVisible():
             self.verification_panel.reposition()
+        if hasattr(self, "verification_calculator"):
+            self.verification_calculator.update_content_margins()
 
     def toggle_section_panel(self, section: str = "", button=None) -> None:
         if section in ("", "Indefinido"):
@@ -7862,6 +7912,9 @@ class MainWindow(QMainWindow):
 
     def refresh_selected_property_panel(self, section: str | None) -> None:
         """Rebuild the open inspector when the work section changes."""
+        if self.view_stack.currentWidget() in (self.verification_calculator, self.structure_report_preview):
+            self.properties.hide()
+            return
         active_section = section or "Geometria"
         if active_section == "Análise":
             self.clear_selection()
@@ -8424,6 +8477,8 @@ class MainWindow(QMainWindow):
         if self._detail_subtraction_visible_refs:
             self.scene.set_detail_subtraction_previews(self._detail_subtraction_visible_refs)
         self.properties.update_delete_button_state()
+        if self.verification_calculator.isVisible():
+            self.verification_calculator.refresh()
 
     def show_home(self) -> None:
         """Exibe a tela inicial sem deixar controles do editor sobrepostos."""
@@ -8439,6 +8494,7 @@ class MainWindow(QMainWindow):
             self.palette,
             self.top_icon_palette,
             self.verification_top_palette,
+            self.calculator_top_palette,
             self.action_top_palette,
             self.analysis_top_palette,
             self.detailing_top_palette,
@@ -8468,6 +8524,8 @@ class MainWindow(QMainWindow):
         self.view_stack.setCurrentWidget(
             self.project_sheet_workspace
             if self._detailing_project_mode
+            else self.verification_calculator
+            if self._verification_calculator_mode and self.palette.active_group == "Memorial"
             else self.structure_report_preview
             if self._verification_memorial_mode and self.palette.active_group == "Memorial"
             else self.scene
@@ -8486,7 +8544,8 @@ class MainWindow(QMainWindow):
         ):
             widget.show()
         if self._detailing_project_mode or (
-            self._verification_memorial_mode and self.palette.active_group == "Memorial"
+            (self._verification_memorial_mode or self._verification_calculator_mode)
+            and self.palette.active_group == "Memorial"
         ):
             for control in (
                 self.navigation_button,
@@ -8509,7 +8568,10 @@ class MainWindow(QMainWindow):
             verification_active and self._verification_memorial_mode
         )
         self.verification_top_palette.set_verification_visible(
-            verification_active and not self._verification_memorial_mode
+            verification_active and not (self._verification_memorial_mode or self._verification_calculator_mode)
+        )
+        self.calculator_top_palette.set_calculator_visible(
+            verification_active and self._verification_calculator_mode
         )
         if verification_active and self._verification_memorial_mode:
             self._ensure_structure_report_preview()

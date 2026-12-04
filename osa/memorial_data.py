@@ -319,6 +319,21 @@ def _u_properties(member) -> dict[str, float]:
     }
 
 
+def member_section_properties(member) -> dict[str, float]:
+    """Return the section values shared by the memorial and calculator."""
+    profile_type = member.section or ""
+    return (
+        _w_properties(member) if profile_type in {"W Laminado", "HP Laminado"} else
+        _i_properties(member) if profile_type == "I Laminado" else
+        _safe_l_properties(member) if profile_type == "L Laminado" else
+        _t_properties(member) if profile_type == "T Laminado" else
+        _safe_rectangular_bar_properties(member) if profile_type == "Barra Retangular" else
+        _safe_square_bar_properties(member) if profile_type == "Barra Quadrada" else
+        _safe_round_bar_properties(member) if profile_type == "Barra Circular" else
+        _u_properties(member) if profile_type == "U Laminado" else {}
+    )
+
+
 def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
     """Return element, W-section, and material inputs for the memorial."""
     members = [model.bars[name] for name in member_names if name in model.bars]
@@ -331,16 +346,7 @@ def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
         model.verification_element_names.get(member.name, "")
     )
     profile_type = member.section or ""
-    geometry = (
-        _w_properties(member) if profile_type in {"W Laminado", "HP Laminado"} else
-        _i_properties(member) if profile_type == "I Laminado" else
-        _safe_l_properties(member) if profile_type == "L Laminado" else
-        _t_properties(member) if profile_type == "T Laminado" else
-        _safe_rectangular_bar_properties(member) if profile_type == "Barra Retangular" else
-        _safe_square_bar_properties(member) if profile_type == "Barra Quadrada" else
-        _safe_round_bar_properties(member) if profile_type == "Barra Circular" else
-        _u_properties(member) if profile_type == "U Laminado" else {}
-    )
+    geometry = member_section_properties(member)
     group_members = tuple(group.get("members", ())) if group else tuple(member_names)
     selected_result = next((
         model.verification_results.get(element.key)

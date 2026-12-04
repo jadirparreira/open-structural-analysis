@@ -432,7 +432,14 @@ class FloatingPalette(QFrame):
         if hasattr(self.window, "top_icon_palette"):
             self.window.top_icon_palette.set_geometry_visible(next_group == "Geometria")
         if hasattr(self.window, "verification_top_palette"):
-            self.window.verification_top_palette.set_verification_visible(next_group == "Memorial")
+            self.window.verification_top_palette.set_verification_visible(
+                next_group == "Memorial"
+                and not (self.window._verification_memorial_mode or self.window._verification_calculator_mode)
+            )
+        if hasattr(self.window, "calculator_top_palette"):
+            self.window.calculator_top_palette.set_calculator_visible(
+                next_group == "Memorial" and self.window._verification_calculator_mode
+            )
         if hasattr(self.window, "verification_mode_palette"):
             self.window.verification_mode_palette.set_verification_visible(next_group == "Memorial")
         if hasattr(self.window, "memorial_top_palette"):
@@ -1045,14 +1052,14 @@ class DetailingTopPalette(QFrame):
 
 
 class VerificationModePalette(QFrame):
-    """Switch between the verification model and its general report preview."""
+    """Switch between the verification model, calculator, and report preview."""
 
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
         self._window = window
         self._selected = 0
         self.setObjectName("verificationModePalette")
-        self.setFixedSize(186, 30)
+        self.setFixedSize(274, 30)
         self.setStyleSheet(
             "QFrame#verificationModePalette { background: #f6f8fa; border: 1px solid #d0d7de; "
             "border-radius: 15px; }"
@@ -1068,7 +1075,7 @@ class VerificationModePalette(QFrame):
         self._buttons: list[QToolButton] = []
         self._button_group = QButtonGroup(self)
         self._button_group.setExclusive(True)
-        for index, label in enumerate(("Modelo", "Memorial")):
+        for index, label in enumerate(("Modelo", "Calculadora", "Memorial")):
             button = QToolButton(self)
             button.setText(label)
             button.setCheckable(True)
@@ -1103,7 +1110,7 @@ class VerificationModePalette(QFrame):
             button.setPalette(palette)
             button.update()
 
-    def _select(self, index: int) -> None:
+    def _select(self, index: int, *, notify: bool = True) -> None:
         if index == self._selected:
             return
         self._selected = index
@@ -1115,20 +1122,24 @@ class VerificationModePalette(QFrame):
         animation.start()
         self._indicator_animation = animation
         self._update_text()
-        self._window.set_verification_memorial_mode(index == 1)
+        if notify:
+            self._window.set_verification_mode(("model", "calculator", "memorial")[index])
 
     def set_verification_visible(self, visible: bool) -> None:
-        if not visible and self._selected == 1:
+        if not visible and self._selected != 0:
             self._buttons[0].setChecked(True)
             self._select(0)
         self.setVisible(visible)
         if visible:
             self.reposition()
 
-    def set_memorial_mode(self, active: bool) -> None:
-        index = int(bool(active))
+    def set_mode(self, mode: str) -> None:
+        index = ("model", "calculator", "memorial").index(mode)
         self._buttons[index].setChecked(True)
-        self._select(index)
+        self._select(index, notify=False)
+
+    def set_memorial_mode(self, active: bool) -> None:
+        self.set_mode("memorial" if active else "model")
 
     def reposition(self) -> None:
         self.adjustSize()

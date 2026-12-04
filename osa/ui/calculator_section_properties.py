@@ -1,0 +1,221 @@
+"""Read-only section properties shared with the calculation memorial."""
+
+from math import isfinite
+from typing import ClassVar
+
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
+from osa.memorial_data import member_section_properties
+from osa.sections import calculate_section_properties
+
+from .common import SECTION_PROFILE_DATA, SECTION_PROFILE_OPTIONS
+from .palettes import PaletteTooltip
+from .profile_selector import ProfileComboBox
+from .section_panel import SectionPanel
+from .selector import SelectorComboBox
+
+
+class CalculatorSectionProperties(QFrame):
+    section_changed = Signal(str)
+    profile_changed = Signal(str, dict)
+
+    _DIMENSIONS: ClassVar[tuple] = (
+        ("d", "d", "mm", "Altura total da seção"),
+        ("bf", "b<sub>f</sub>", "mm", "Largura da mesa"),
+        ("tw", "t<sub>w</sub>", "mm", "Espessura da alma"),
+        ("tf", "t<sub>f</sub>", "mm", "Espessura da mesa"),
+        ("d_prime", "d′", "mm", "Altura livre da alma entre as concordâncias"),
+        ("r", "r", "mm", "Raio de concordância"),
+    )
+    _PROPERTIES: ClassVar[tuple] = (
+        ("area", "A<sub>g</sub>", "cm²", "Área bruta da seção"),
+        ("mass", "m", "kg/m", "Massa por unidade de comprimento"),
+        ("Iy", "I<sub>y</sub>", "cm⁴", "Momento de inércia em torno do eixo local y"),
+        ("Iz", "I<sub>z</sub>", "cm⁴", "Momento de inércia em torno do eixo local z"),
+        ("Wy", "W<sub>y</sub>", "cm³", "Módulo resistente elástico em torno do eixo local y"),
+        ("Wz", "W<sub>z</sub>", "cm³", "Módulo resistente elástico em torno do eixo local z"),
+        ("Zy", "Z<sub>y</sub>", "cm³", "Módulo resistente plástico em torno do eixo local y"),
+        ("Zz", "Z<sub>z</sub>", "cm³", "Módulo resistente plástico em torno do eixo local z"),
+        ("ry", "r<sub>y</sub>", "cm", "Raio de giração em torno do eixo local y"),
+        ("rz", "r<sub>z</sub>", "cm", "Raio de giração em torno do eixo local z"),
+        ("rt", "r<sub>t</sub>", "cm", "Raio de giração para torção usado no memorial"),
+        ("It", "J", "cm⁴", "Constante de torção da seção (It no memorial)"),
+        ("Cw", "C<sub>w</sub>", "cm⁶", "Constante de empenamento da seção"),
+    )
+
+    def __init__(self, parent=None, *, model=None):
+        super().__init__(parent)
+        self.model = model
+        self._member = None
+        self._tooltip = PaletteTooltip(self.window())
+        self.setObjectName("calculatorSectionProperties")
+        self.setStyleSheet(
+            "QFrame#calculatorSectionProperties { background: #ffffff; "
+            "border: 1px solid #d0d7de; border-radius: 8px; }"
+            "QComboBox { min-height: 30px; padding: 2px 9px; border: 1px solid #d0d7de; "
+            "border-radius: 6px; background: #ffffff; color: #57606a; }"
+            "QComboBox::drop-down { width: 0; border: 0; }"
+            "QComboBox::down-arrow { image: none; }"
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(12)
+        title = QLabel("Propriedades da seção")
+        title.setObjectName("propertyTitle")
+        layout.addWidget(title)
+        selectors = QGridLayout()
+        selectors.setHorizontalSpacing(12)
+        selectors.setVerticalSpacing(4)
+        selectors.setColumnStretch(0, 1)
+        selectors.setColumnStretch(1, 1)
+        self.section_selector = SelectorComboBox(self)
+        self.section_selector.setPlaceholderText("Indefinido")
+        self.section_selector.setAccessibleName("Seção")
+        self.section_selector.currentTextChanged.connect(self._section_selected)
+        self.profile_selector = ProfileComboBox(self)
+        self.profile_selector.setPlaceholderText("Indefinido")
+        self.profile_selector.setAccessibleName("Perfil")
+        self.profile_selector.setMinimumWidth(0)
+        self.profile_selector.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.profile_selector.currentTextChanged.connect(self._profile_selected)
+        for column, (name, selector) in enumerate((
+            ("Seção", self.section_selector), ("Perfil", self.profile_selector),
+        )):
+            label = QLabel(name)
+            label.setObjectName("propertySection")
+            label.setBuddy(selector)
+            selectors.addWidget(label, 0, column)
+            selectors.addWidget(selector, 1, column)
+        layout.addLayout(selectors)
+        self.grid = QGridLayout()
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(10)
+        for column in range(4):
+            self.grid.setColumnStretch(column, 1)
+        layout.addLayout(self.grid)
+        self.fields = {}
+        self.labels = {}
+        self.boxes = {}
+        self._signature = None
+        self.configure_for(None)
+
+    def configure_for(self, member) -> None:
+        self._member = member
+        self._sync_selectors(member)
+        signature = (
+            member.section, member.profile, member.section_geometry,
+            member.section_mirrored, member.material_values,
+        ) if member else ()
+        if signature == self._signature:
+            return
+        self._signature = signature
+        stored = member.geometry_dict() if member else {}
+        values = dict(stored)
+        if member:
+            try:
+                values.update(member_section_properties(member))
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                pass
+            try:
+                density = member.material_values[3] / 9.80665e-3
+                properties = calculate_section_properties(
+                    member.section, stored, density, mirror_z=member.section_mirrored,
+                )
+                values["mass"] = properties.mass_kg_m
+                values.setdefault("area", properties.area_cm2)
+                values.setdefault("Iy", properties.iy_cm4)
+                values.setdefault("Iz", properties.iz_cm4)
+                values.setdefault("It", properties.j_cm4)
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                pass
+        dimensions = self._DIMENSIONS
+        family = member.section if member else ""
+        if family in {"W Laminado", "HP Laminado"} and all(key in values for key in ("d", "tf", "r")):
+            values["d_prime"] = values["d"] - 2 * (values["tf"] + values["r"])
+        elif family and family not in {"W Laminado", "HP Laminado"}:
+            dimensions = tuple(field for field in dimensions if field[0] in values)
+            for key, symbol, description in (
+                ("b", "b", "Largura da seção"), ("h", "h", "Altura da seção"),
+                ("t", "t", "Espessura da seção"), ("D", "D", "Diâmetro externo da seção"),
+            ):
+                if key in values:
+                    dimensions += ((key, symbol, "mm", description),)
+        self._tooltip.dismiss()
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            item.widget().deleteLater()
+        self.fields.clear()
+        self.labels.clear()
+        self.boxes.clear()
+        for index, (key, symbol, unit, description) in enumerate((*dimensions, *self._PROPERTIES)):
+            field = QWidget(self)
+            field_layout = QHBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(6)
+            label = QLabel(symbol, field)
+            label.setObjectName("propertyName")
+            label.setFixedWidth(28)
+            self._tooltip.track(label, description, placement="above")
+            field_layout.addWidget(label)
+            box, value = SectionPanel._unit_box(unit)
+            value.setAccessibleName(description)
+            number = values.get(key)
+            value.setText(self._format(number))
+            field_layout.addWidget(box, 1)
+            self.grid.addWidget(field, index // 4, index % 4)
+            self.fields[key] = value
+            self.labels[key] = label
+            self.boxes[key] = box
+
+    def _sync_selectors(self, member) -> None:
+        if member is not None and self.model is not None:
+            material_type = self.model.material_types.get(member.material, "Aço")
+            sections = list(self.model.sections.get(material_type, ())) if member.material != "Indefinido" else []
+        else:
+            sections = list(SECTION_PROFILE_OPTIONS) if member else []
+        family = member.section if member else ""
+        if family and family not in sections:
+            sections.append(family)
+        with QSignalBlocker(self.section_selector):
+            self.section_selector.clear()
+            self.section_selector.addItems(sections)
+            self.section_selector.setCurrentIndex(self.section_selector.findText(family) if family else -1)
+            self.section_selector.setEnabled(member is not None and bool(sections))
+        self._populate_profiles(family, member.profile if member else "")
+
+    def _populate_profiles(self, family: str, profile: str = "") -> None:
+        with QSignalBlocker(self.profile_selector):
+            self.profile_selector.clear()
+            self.profile_selector.addItems(SECTION_PROFILE_OPTIONS.get(family, ()))
+            for index in range(self.profile_selector.count()):
+                data = SECTION_PROFILE_DATA.get(family, {}).get(self.profile_selector.itemText(index), {})
+                secondary = data.get("inch_name") or data.get("commercial_name")
+                if secondary:
+                    self.profile_selector.setItemData(index, secondary, Qt.ItemDataRole.UserRole + 1)
+            if profile and self.profile_selector.findText(profile) < 0:
+                self.profile_selector.addItem(profile)
+            self.profile_selector.setCurrentIndex(self.profile_selector.findText(profile) if profile else -1)
+            self.profile_selector.setEnabled(self._member is not None and self.profile_selector.count() > 0)
+
+    def _section_selected(self, family: str) -> None:
+        if self._member is None or not family:
+            return
+        self._populate_profiles(family)
+        self.section_changed.emit(family)
+
+    def _profile_selected(self, profile: str) -> None:
+        family = self.section_selector.currentText()
+        data = SECTION_PROFILE_DATA.get(family, {}).get(profile)
+        if self._member is None or not data:
+            return
+        dimensions = ("b", "t") if family == "L Laminado" else ("d", "bf", "tw", "tf")
+        geometry = {name: float(data[f"{name}_mm"]) for name in dimensions if f"{name}_mm" in data}
+        self.profile_changed.emit(profile, geometry)
+
+    @staticmethod
+    def _format(value) -> str:
+        if value is None or not isfinite(float(value)):
+            return "—"
+        return f"{float(value):.3f}".rstrip("0").rstrip(".").replace(".", ",")

@@ -67,6 +67,8 @@ class CommandHistory(QFrame):
         self.hide()
 
     def append(self, text: str) -> None:
+        if not self.window.command_history_enabled:
+            return
         self._lines.append(text)
         self._lines = self._lines[-20:]
         while self.content_layout.count() > 1:
@@ -111,7 +113,7 @@ class CommandHistory(QFrame):
         QTimer.singleShot(0, self._refresh_layout)
 
     def show_history(self) -> None:
-        if not self._lines:
+        if not self.window.command_history_enabled or not self._lines:
             return
         self._timer.stop()
         self.show()
@@ -120,7 +122,7 @@ class CommandHistory(QFrame):
         effect.setOpacity(1.0)
 
     def schedule_fade(self) -> None:
-        if self._lines:
+        if self.window.command_history_enabled and self._lines:
             self._timer.start()
 
     def fade_out(self) -> None:
