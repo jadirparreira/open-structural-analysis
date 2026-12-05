@@ -56,3 +56,19 @@ def test_partial_edge_support_limits_marks_to_the_bar_span():
     mesh = plate_connection_symbols(model, plate)
     assert mesh.points[:, 0].min() >= 1
     assert mesh.points[:, 0].max() <= 2
+
+
+def test_neighbor_interface_has_independent_marks_with_or_without_bar():
+    model, plate = edge_model('fixed')
+    other = model.add_plate(((0, -2, 0), (4, -2, 0), (4, 0, 0), (0, 0, 0)))
+    model.update_plate(plate.name, edge_plate_connections=((0, 'fixed'),))
+    assert dict(model.plates[other.name].edge_plate_connections)[2] == 'fixed'
+    both = plate_connection_symbols(model, model.plates[plate.name])
+    assert both.n_lines == 2
+    model.update_plate(plate.name, edge_connections=((0, 'free'),))
+    neighbor_only = plate_connection_symbols(model, model.plates[plate.name])
+    assert neighbor_only.n_lines == 1
+    model.remove_bar('B1')
+    assert plate_connection_symbols(model, model.plates[plate.name]).n_lines == 1
+    model.update_plate(plate.name, edge_plate_connections=((0, 'supported'),))
+    assert plate_connection_symbols(model, model.plates[plate.name]).n_lines > 1

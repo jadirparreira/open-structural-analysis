@@ -188,6 +188,7 @@ class MainWindow(QMainWindow):
         self._project_scene_timer.timeout.connect(self._advance_project_scene)
         self._project_loading_action_states: list[tuple[QAction, bool]] = []
         self._analysis_revision: int | None = None
+        self._analysis_outdated = False
         self.command_session = CommandSession(self.model_service)
         self.section_geometry: dict[str, dict[str, float]] = {}
         self.section_profiles: dict[str, str] = {}
@@ -284,6 +285,8 @@ class MainWindow(QMainWindow):
         self.structure_report_preview.document_failed.connect(self._structure_report_preview_failed)
         self.view_stack.addWidget(self.structure_report_preview)
         self.verification_calculator = VerificationCalculator(self.model, shell)
+        self.verification_calculator.verify_model_requested.connect(self.verify_model)
+        self.verification_calculator.verify_profile_requested.connect(self._verify_calculator_profile)
         self.view_stack.addWidget(self.verification_calculator)
         self.verification_model_info = QWidget(self.view_stack)
         self.verification_model_info.setObjectName("modelInfoOverlay")
@@ -703,7 +706,7 @@ class MainWindow(QMainWindow):
 
     def verify_model(self) -> None:
         """Run member checks only when current analysis results are available."""
-        if self._verification_thread is not None and self._verification_thread.isRunning():
+        if self._verification_is_running():
             return
         if self._has_calculation_property_overrides() and self._confirm_reset_calculation_properties():
             self._reset_calculation_property_overrides()
@@ -735,9 +738,8 @@ class MainWindow(QMainWindow):
         self._start_verification(names)
 
     def _verification_is_running(self) -> bool:
-        if self._verification_thread is not None and self._verification_thread.isRunning():
-            return True
-        return False
+        # A new run must also wait for the previous thread's queued cleanup.
+        return self._verification_thread is not None
 
     def _has_calculation_property_overrides(self) -> bool:
         return any(
@@ -764,7 +766,12 @@ class MainWindow(QMainWindow):
             for property_name, _value in member.calculation_property_overrides:
                 self.model.update_bar_calculation_property(name, property_name, None)
 
-    def _start_verification(self, member_names: tuple[str, ...] | None = None) -> None:
+    def _verify_calculator_profile(self, member_names: tuple[str, ...]) -> None:
+        self._start_verification(member_names, show_panel=False)
+
+    def _start_verification(
+        self, member_names: tuple[str, ...] | None = None, *, show_panel: bool = True,
+    ) -> None:
         """Run checks using a private snapshot of the current model."""
         if self._verification_is_running():
             return
@@ -774,7 +781,10 @@ class MainWindow(QMainWindow):
         )
         if not results_are_current:
             return
-        self.verification_panel.start()
+        if show_panel:
+            self.verification_panel.start()
+        else:
+            self.verification_panel.hide()
         self._verification_revision = self.model.revision
         self._verification_group_revision = self.model.verification_group_revision
         self._verification_properties_revision = self.model.calculation_properties_revision
@@ -791,7 +801,7 @@ class MainWindow(QMainWindow):
             self._verification_properties_revision = None
             self._verification_restraint_angle_degrees = None
             self._verification_result_ids = None
-            self.verification_panel.fail(str(error) or "não foi possível preparar o modelo para verificação")
+            self._verification_failed(str(error) or "não foi possível preparar o modelo para verificação")
             return
         finally:
             self.model._restraint_lengths_cache = restraint_cache
@@ -818,7 +828,7 @@ class MainWindow(QMainWindow):
                 or self._verification_properties_revision != self.model.calculation_properties_revision
                 or self._verification_restraint_angle_degrees != self._minimum_bar_restraint_angle_degrees
                 or self._verification_result_ids != current_result_ids):
-            self.verification_panel.fail(
+            self._verification_failed(
                 "O modelo foi alterado durante a verificação. Execute as verificações novamente."
             )
             return
@@ -838,6 +848,11 @@ class MainWindow(QMainWindow):
 
     def _verification_failed(self, message: str) -> None:
         self.verification_panel.fail(message)
+        if self.verification_calculator.isVisible() and not self.verification_panel.isVisible():
+            notice = self.verification_calculator.verifications.notice
+            notice.setText(f"Não foi possível concluir a verificação: {message}")
+            notice.show()
+            self.history.append(f"> <b>Verificar perfil</b> {escape(message)}")
 
     def _verification_thread_finished(self) -> None:
         thread = self._verification_thread
@@ -859,11 +874,38 @@ class MainWindow(QMainWindow):
             )
             return
         self.model.analysis_results = list(results)
+        self._analysis_outdated = False
+        self.model._analysis_results_outdated = False
+        self.palette.set_analysis_stale(False)
         if self.verification_calculator.isVisible():
             self.verification_calculator.refresh()
         self.refresh_analysis_palette()
         self.refresh_selected_property_panel(self.palette.active_group)
         self.processing_panel.succeed()
+
+    def begin_calculator_model_edit(self) -> None:
+        self._calculator_edit_snapshot = (
+            self.model.revision,
+            self.model.calculation_properties_revision,
+            bool(self.model.analysis_results),
+        )
+        self.model._preserve_analysis_on_touch = True
+
+    def end_calculator_model_edit(self) -> None:
+        self.model._preserve_analysis_on_touch = False
+        revision, properties_revision, had_analysis = getattr(
+            self, "_calculator_edit_snapshot", (self.model.revision, self.model.calculation_properties_revision, False),
+        )
+        if not had_analysis:
+            return
+        changed = (
+            revision != self.model.revision
+            or properties_revision != self.model.calculation_properties_revision
+        )
+        if changed:
+            self._analysis_outdated = True
+            self.model._analysis_results_outdated = True
+            self.palette.set_analysis_stale(True)
 
     def _analysis_failed(self, message: str) -> None:
         self.processing_panel.fail(message)
@@ -3596,10 +3638,7 @@ class MainWindow(QMainWindow):
                     for name, offset, angle in plate.edge_positioning
                 }
                 saved[edge_name] = (offset_mm, angle_degrees)
-                edge_values = tuple(
-                    (name, *saved.get(name, (0.0, 0.0)))
-                    for _kind, name in plate.supports
-                )
+                edge_values = tuple((name, *value) for name, value in saved.items())
                 self.model_service.update_plate_edge_positioning(source_name, edge_values)
                 self.scene.update_plate_rendering(source_name)
             except (KeyError, ValueError) as error:
@@ -3698,6 +3737,10 @@ class MainWindow(QMainWindow):
                 return name
         return None
 
+    def _plate_positioning_edge_name(self, plate, edge_index: int) -> str:
+        """Identify a contour edge even when it has no associated member."""
+        return self._plate_support_for_edge(plate, edge_index) or f"Aresta {edge_index + 1}"
+
     def _plate_edge_alignment_values(
         self, plate, edge_index: int, target_point: np.ndarray, target_normal: np.ndarray,
     ) -> tuple[str, float, float]:
@@ -3706,9 +3749,7 @@ class MainWindow(QMainWindow):
         if edge_index < 0 or edge_index >= len(points):
             raise ValueError("A face selecionada não corresponde a uma aresta da placa.")
         edge = points[[edge_index, (edge_index + 1) % len(points)]]
-        edge_name = self._plate_support_for_edge(plate, edge_index)
-        if edge_name is None:
-            raise ValueError("Não foi encontrada a barra que define essa aresta da placa.")
+        edge_name = self._plate_positioning_edge_name(plate, edge_index)
 
         centered = points - points[0]
         _u, singular, basis = np.linalg.svd(centered, full_matrices=False)
@@ -3758,7 +3799,7 @@ class MainWindow(QMainWindow):
     def _plate_edge_offset_to_face(
         self, plate, target_point: np.ndarray, target_normal: np.ndarray,
     ) -> tuple[str, float]:
-        """Find the nearest supported plate edge parallel to a picked face and solve YZ."""
+        """Find the nearest plate edge parallel to a picked face and solve YZ."""
         points = np.asarray(plate.contour, dtype=float)
         if len(points) < 3:
             raise ValueError("A placa não possui arestas suficientes para alinhamento.")
@@ -3797,9 +3838,7 @@ class MainWindow(QMainWindow):
             edge_length = float(np.linalg.norm(tangent))
             if edge_length <= 1e-12 or abs(float(np.dot(target_normal, tangent / edge_length))) > 1e-5:
                 continue
-            edge_name = self._plate_support_for_edge(plate, edge_index)
-            if edge_name is None:
-                continue
+            edge_name = self._plate_positioning_edge_name(plate, edge_index)
             inward = winding * np.cross(plate_normal, tangent / edge_length)
             normal_component = float(np.dot(target_normal, inward))
             if abs(normal_component) <= 1e-8:
@@ -3812,7 +3851,7 @@ class MainWindow(QMainWindow):
             offset_mm = signed_distance / normal_component * 1000.0
             candidates.append((abs(signed_distance), edge_index, edge_name, offset_mm))
         if not candidates:
-            raise ValueError("A face selecionada não é paralela a uma aresta apoiada da placa.")
+            raise ValueError("A face selecionada não é paralela a uma aresta da placa.")
         _distance, _edge_index, edge_name, offset_mm = min(candidates)
         return edge_name, offset_mm
 
@@ -3832,10 +3871,7 @@ class MainWindow(QMainWindow):
             }
             old_angle = saved.get(edge_name, (0.0, 0.0))[1]
             saved[edge_name] = (offset_mm, old_angle)
-            edge_values = tuple(
-                (name, *saved.get(name, (0.0, 0.0)))
-                for _kind, name in plate.supports
-            )
+            edge_values = tuple((name, *value) for name, value in saved.items())
             self.model_service.update_plate_edge_positioning(plate_name, edge_values)
             self.scene.update_plate_rendering(plate_name)
         except (KeyError, ValueError) as error:
@@ -6396,27 +6432,27 @@ class MainWindow(QMainWindow):
         self.scene.plotter.setFocus()
 
     def _plate_placement_mode_changed(self, mode: str) -> None:
-        """Switch between the existing boundary-bar flow and coordinate drawing."""
-        if self._command_mode not in {None, "plate_selection", "plate_point_placement"}:
+        """Change the input method while keeping the plate's shared contour."""
+        if self._command_mode not in {None, "plate_selection", "plate_point_placement", "plate_manual"}:
             return
-        self._plate_selection = []
-        self._plate_segments = []
-        self._plate_manual_segments = []
-        self._plate_manual_start = None
-        self._plate_point_vertices = []
-        self.scene.set_plate_manual_segments([])
         self.scene.set_member_preview_start(None)
-        self.clear_selection()
         if mode == "exact":
             self._enable_plate_endpoint_snap()
             self._command_mode = "plate_point_placement"
             self.scene.set_member_placement_mode(True)
+            if self._plate_manual_start is not None:
+                self._plate_point_vertices = [self._plate_manual_start]
+                self._plate_manual_start = None
+            start = self._plate_point_vertices[-1] if self._plate_point_vertices else None
+            self.scene.set_member_preview_start(start)
             prompt = "Clique nos vértices externos da placa; ENTER fecha o contorno"
         else:
             self._restore_plate_snap()
             self._command_mode = "plate_selection"
             self.scene.set_member_placement_mode(False)
             prompt = "Selecione as barras do contorno; ENTER conclui"
+        self.scene.set_plate_manual_segments(self._plate_manual_segments)
+        self.scene.set_selection_highlight(self._plate_selection)
         self.history.append(
             f"> <b>Adicionar placa</b> <span style='color:#57606a'>({prompt}; ESC cancela)</span>"
         )
@@ -6435,30 +6471,31 @@ class MainWindow(QMainWindow):
             ) <= 0.002:
                 self._finish_plate_point_contour()
                 return
+        if self._plate_point_vertices:
+            self._plate_manual_segments.append((self._plate_point_vertices[-1], coordinates))
         self._plate_point_vertices.append(coordinates)
-        self._plate_manual_segments = list(zip(
-            self._plate_point_vertices, self._plate_point_vertices[1:]
-        ))
         self.scene.set_plate_manual_segments(self._plate_manual_segments)
         self.scene.set_member_preview_start(coordinates)
         self.history.append(
             f"> <b>Adicionar placa</b> <span style='color:#57606a'>"
             f"(Vértice {len(self._plate_point_vertices)} definido; ENTER fecha o contorno)</span>"
         )
+        try:
+            plate_contour(self._plate_segments + self._plate_manual_segments)
+        except ValueError:
+            return
+        self._finish_plate_point_contour()
 
     def _finish_plate_point_contour(self) -> None:
-        if len(self._plate_point_vertices) < 3:
+        segments = self._plate_segments + self._plate_manual_segments
+        if len({point for segment in segments for point in segment}) < 3:
             self.history.append(
                 "> <b>Adicionar placa</b> <span style='color:#8c959f'>"
                 "(Defina pelo menos três vértices e pressione ENTER para fechar)</span>"
             )
             return
-        segments = list(zip(
-            self._plate_point_vertices,
-            (*self._plate_point_vertices[1:], self._plate_point_vertices[0]),
-        ))
         try:
-            contour = plate_contour(segments)
+            contour = plate_contour(segments, close_automatically=True)
             contour = tuple(self.model.node_coordinates(*point) for point in contour)
             contour = plate_contour(zip(contour, (*contour[1:], contour[0])))
         except ValueError as error:
@@ -6478,12 +6515,13 @@ class MainWindow(QMainWindow):
             return
         a, b = (self.model.nodes[element.start_node], self.model.nodes[element.end_node])
         segment = ((a.x, a.y, a.z), (b.x, b.y, b.z))
+        segments = self._plate_segments + self._plate_manual_segments
         if any(
             all(math.dist(point, endpoint) < 1e-8 for point, endpoint in zip(segment, old))
             or all(math.dist(point, endpoint) < 1e-8 for point, endpoint in zip(segment, reversed(old)))
-            for old in self._plate_segments
+            for old in segments
         ) or any(
-            sum(math.dist(point, endpoint) < 1e-8 for old in self._plate_segments for endpoint in old) >= 2
+            sum(math.dist(point, endpoint) < 1e-8 for old in segments for endpoint in old) >= 2
             for point in segment
         ):
             self.history.append(
@@ -6494,6 +6532,9 @@ class MainWindow(QMainWindow):
             return
         self._plate_selection.append(target)
         self._plate_segments.append(segment)
+        # The next coordinate chain starts with a new click after selecting a bar.
+        self._plate_point_vertices = []
+        self._plate_manual_start = None
         self.selected_elements = list(self._plate_selection)
         self.selected = target
         self.scene.set_selection_highlight(self._plate_selection)
@@ -6502,13 +6543,14 @@ class MainWindow(QMainWindow):
             f"(Barra {escape(name)} selecionada; selecione a próxima ou pressione ENTER)</span>"
         )
         try:
-            contour = plate_contour(self._plate_segments)
+            contour = plate_contour(self._plate_segments + self._plate_manual_segments)
         except ValueError:
             return
         self._create_plate(contour)
 
     def _finish_plate_selection(self) -> None:
-        if not self._plate_segments:
+        segments = self._plate_segments + self._plate_manual_segments
+        if not segments:
             self.history.append(
                 "> <b>Adicionar placa</b> <span style='color:#8c959f'>(Selecione as barras do contorno)</span>"
             )
@@ -6522,7 +6564,7 @@ class MainWindow(QMainWindow):
             choice = dialog.choice
         if choice == "automatic":
             try:
-                contour = plate_contour(self._plate_segments, close_automatically=True)
+                contour = plate_contour(segments, close_automatically=True)
             except ValueError as error:
                 self.history.append(f"> <b>Adicionar placa</b> <span style='color:#8c959f'>({escape(str(error))})</span>")
                 return
@@ -6611,7 +6653,7 @@ class MainWindow(QMainWindow):
             )
             return
         try:
-            supports = self._plate_selection if self._command_mode == "plate_selection" else ()
+            supports = self._plate_selection
             plate = self.model.add_plate(
                 contour,
                 supports=supports,

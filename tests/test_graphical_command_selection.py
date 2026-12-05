@@ -150,6 +150,52 @@ def test_detailing_commands_pick_through_node_components(window):
     scene._node_component_pick_through = False
 
 
+@pytest.mark.parametrize("with_edge_bar", [False, True])
+def test_plate_endpoint_aligns_to_disconnected_bar_face(window, with_edge_bar):
+    import numpy as np
+
+    from osa.model import StructuralModel
+    from osa.persistence.project_serializer import ProjectSerializer
+
+    model = window.model
+    supports = (("bar", "B1"),) if with_edge_bar else ()
+    if not with_edge_bar:
+        model.remove_bar("B1")
+    plate = model.add_plate(
+        ((0, 0, 0), (1, 0, 0), (1, 2, 0), (0, 2, 0)),
+        supports=supports, thickness_mm=100,
+    )
+    model.add_node("T1", 0, -1, 0)
+    model.add_node("T2", 1, -1, 0)
+    model.add_bar("Target", "T1", "T2")
+    window.scene.render_model(model)
+    window.start_member_endpoint_alignment()
+    click(window, ("plate", plate.name))
+    window.scene.solid_face_clicked.emit(
+        ("bar", "Target", 0, (0.5, -0.9, 0), (0, 1, 0)),
+    )
+    assert window._command_mode == "endpoint_alignment_bar_selection"
+    edge_name = "B1" if with_edge_bar else "Aresta 1"
+    assert model.plates[plate.name].edge_positioning == ((edge_name, 900.0, 0.0),)
+    assert model.plates[plate.name].supports == supports
+    assert model.plates[plate.name].contour == plate.contour
+    adjusted = model.plates[plate.name]
+    mesh, _edges = window.scene._detailed_plate_meshes(adjusted, np.asarray(plate.contour))
+    assert mesh.bounds[2] == pytest.approx(-0.9)
+
+    serializer = ProjectSerializer()
+    restored = StructuralModel()
+    serializer.load_into(restored, serializer.dump(model))
+    assert restored.plates[plate.name].edge_positioning == adjusted.edge_positioning
+
+    panel = window.displacement_panel
+    panel.configure_for_plate(plate.name)
+    assert float(panel._plate_edge_inputs[(edge_name, "YZ")].text()) == 900.0
+    panel._plate_edge_inputs[(edge_name, "YZ")].setText("800")
+    panel._plate_edge_positioning_changed(edge_name)
+    assert model.plates[plate.name].edge_positioning == ((edge_name, 800.0, 0.0),)
+
+
 def test_subtract_end_routes_from_bar_selection_to_reference_face(window):
     window.start_detail_end_cut()
     assert window._command_mode == "detail_end_cut_target_selection"

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import pairwise
-from math import inf, radians, sin
+from math import inf, radians, sin, sqrt
 
 import numpy as np
 
@@ -93,6 +93,24 @@ class MemberChainRestraints:
     def _node_position(node, origin: np.ndarray, axis: np.ndarray) -> float:
         return float((MemberChainRestraints._point(node) - origin) @ axis)
 
+    def _basis_compatible(self, basis, reference, length: float) -> bool:
+        """Allow only the direction uncertainty caused by rounded node positions."""
+        tolerance = max(_GEOMETRY_TOL, self.model.node_rounding_tolerance)
+        reference_length = getattr(self, "_reference_length", length)
+        if min(length, reference_length) <= 2 * tolerance:
+            return all(abs(float(np.asarray(a) @ np.asarray(b))) >= 1 - _GEOMETRY_TOL
+                       for a, b in zip(basis, reference))
+        sine_bound = 2 * tolerance / length + 2 * tolerance / reference_length
+        if sine_bound >= 1.0:
+            return all(abs(float(np.asarray(a) @ np.asarray(b))) >= 1 - _GEOMETRY_TOL
+                       for a, b in zip(basis, reference))
+        minimum_dot = min(1 - _GEOMETRY_TOL, sqrt(max(0.0, 1 - sine_bound**2)))
+        return all(abs(float(np.asarray(a) @ np.asarray(b))) >= minimum_dot
+                   for a, b in zip(basis, reference))
+
+    def _line_tolerance(self, delta) -> float:
+        return max(self.model.node_rounding_tolerance, _GEOMETRY_TOL * max(1.0, np.linalg.norm(delta)))
+
     def _element_chain(self, element):
         """Validate that the verified members form one straight, joined line."""
         bars = [self.model.bars[name] for name in sorted(element.member_names)]
@@ -104,8 +122,19 @@ class MemberChainRestraints:
         basis = member_basis(start, end, first.rotation)
         if basis is None:
             raise ValueError("elemento com comprimento nulo")
-        axis, local_y, local_z = (np.asarray(vector, dtype=float) for vector in basis)
-        origin = self._point(start)
+        # A short first segment can magnify coordinate rounding. Use the
+        # longest span of the group as the reference, as grouping itself does.
+        nodes = [self.model.nodes[name] for bar in bars for name in (bar.start_node, bar.end_node)]
+        ref_start, ref_end = max(
+            ((a, b) for index, a in enumerate(nodes) for b in nodes[index + 1:]),
+            key=lambda pair: np.linalg.norm(self._point(pair[1]) - self._point(pair[0])),
+        )
+        if float((self._point(ref_end) - self._point(ref_start)) @ np.asarray(basis[0])) < 0:
+            ref_start, ref_end = ref_end, ref_start
+        basis = member_basis(ref_start, ref_end, first.rotation)
+        self._reference_length = float(np.linalg.norm(self._point(ref_end) - self._point(ref_start)))
+        axis = np.asarray(basis[0], dtype=float)
+        origin = self._point(ref_start)
         bounds = []
         member_nodes = set()
         for bar in bars:
@@ -114,21 +143,17 @@ class MemberChainRestraints:
             )
             if other_basis is None:
                 raise ValueError("elemento com comprimento nulo")
-            other_axis, other_y, other_z = (
-                np.asarray(vector, dtype=float) for vector in other_basis
-            )
-            if (
-                abs(float(other_axis @ axis)) < 1.0 - _GEOMETRY_TOL
-                or abs(float(other_y @ local_y)) < 1.0 - _GEOMETRY_TOL
-                or abs(float(other_z @ local_z)) < 1.0 - _GEOMETRY_TOL
-            ):
+            bar_length = float(np.linalg.norm(
+                self._point(self.model.nodes[bar.end_node]) - self._point(self.model.nodes[bar.start_node])
+            ))
+            if not self._basis_compatible(other_basis, basis, bar_length):
                 raise ValueError("grupo com eixos locais incompatíveis")
             stations = []
             for name in (bar.start_node, bar.end_node):
                 node = self.model.nodes[name]
                 delta = self._point(node) - origin
                 station = float(delta @ axis)
-                if np.linalg.norm(delta - station * axis) > _GEOMETRY_TOL * max(1.0, np.linalg.norm(delta)):
+                if np.linalg.norm(delta - station * axis) > self._line_tolerance(delta):
                     raise ValueError("grupo de verificação não colinear")
                 stations.append(station)
                 member_nodes.add(name)
@@ -144,7 +169,7 @@ class MemberChainRestraints:
 
     def _connected_collinear_chain(self, element, basis, origin):
         """Expand the verified line through connected bars outside its group."""
-        axis, local_y, local_z = (np.asarray(vector, dtype=float) for vector in basis)
+        axis = np.asarray(basis[0], dtype=float)
         eligible = {}
         bounds_by_bar = {}
         nodes_by_bar = {}
@@ -155,14 +180,10 @@ class MemberChainRestraints:
             )
             if other_basis is None:
                 continue
-            other_axis, other_y, other_z = (
-                np.asarray(vector, dtype=float) for vector in other_basis
-            )
-            if (
-                abs(float(other_axis @ axis)) < 1.0 - _GEOMETRY_TOL
-                or abs(float(other_y @ local_y)) < 1.0 - _GEOMETRY_TOL
-                or abs(float(other_z @ local_z)) < 1.0 - _GEOMETRY_TOL
-            ):
+            bar_length = float(np.linalg.norm(
+                self._point(self.model.nodes[bar.end_node]) - self._point(self.model.nodes[bar.start_node])
+            ))
+            if not self._basis_compatible(other_basis, basis, bar_length):
                 continue
             names = (bar.start_node, bar.end_node)
             stations = []
@@ -170,7 +191,7 @@ class MemberChainRestraints:
             for node_name in names:
                 delta = self._point(self.model.nodes[node_name]) - origin
                 station = float(delta @ axis)
-                if np.linalg.norm(delta - station * axis) > _GEOMETRY_TOL * max(1.0, np.linalg.norm(delta)):
+                if np.linalg.norm(delta - station * axis) > self._line_tolerance(delta):
                     collinear = False
                     break
                 stations.append(station)

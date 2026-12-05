@@ -226,11 +226,17 @@ class CalculationPropertiesPanel(QFrame):
     def _save_value(self, name: str, value: float | None) -> None:
         model = self.window.model
         changed = False
-        for member_name in self._member_names:
-            before = dict(model.bars[member_name].calculation_property_overrides).get(name)
-            if before != value:
-                model.update_bar_calculation_property(member_name, name, value)
-                changed = True
+        if hasattr(self.window, "begin_calculator_model_edit"):
+            self.window.begin_calculator_model_edit()
+        try:
+            for member_name in self._member_names:
+                before = dict(model.bars[member_name].calculation_property_overrides).get(name)
+                if before != value:
+                    model.update_bar_calculation_property(member_name, name, value)
+                    changed = True
+        finally:
+            if hasattr(self.window, "end_calculator_model_edit"):
+                self.window.end_calculator_model_edit()
         if not changed:
             return
         self.window.refresh_scene()

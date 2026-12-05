@@ -22,6 +22,10 @@ from vtk.util.numpy_support import vtk_to_numpy
 from osa.domain.scene_views import visible_node_names
 from osa.model import StructuralModel
 from osa.verification import verification_elements
+from osa.verification.utilization_colors import (
+    UNAVAILABLE_UTILIZATION_COLOR,
+    utilization_band_color,
+)
 
 from .analysis_diagrams import PLATE_FIELDS
 from .action_renderer import ActionRenderer
@@ -62,14 +66,6 @@ from .reference_axes_renderer import ReferenceAxesRenderer
 from .result_color_map import RESULT_COLOR_STOPS
 from .result_renderer import ResultRenderer
 from .snap_geometry import segment_intersections
-
-_UTILIZATION_COLOR_BANDS = (
-    "#2563EB", "#1E7FD9", "#1999C4", "#17ACAA", "#20B987",
-    "#35BD61", "#68BF3D", "#9FC32A", "#D0C52A", "#F2D426",
-)
-_UTILIZATION_LIMIT_COLOR = "#FF1717"
-_VERIFICATION_UNAVAILABLE_COLOR = "#D3D3D3"
-
 
 class SnapMarker(QWidget):
     """Small blue marker identifying the active snap target in the viewport."""
@@ -2578,6 +2574,10 @@ class StructureScene(QWidget):
         edge_settings = {}
         saved = {name: (float(offset), float(angle))
                  for name, offset, angle in plate.edge_positioning}
+        edge_settings.update({
+            index: saved[f"Aresta {index + 1}"]
+            for index in range(edge_count) if f"Aresta {index + 1}" in saved
+        })
         for kind, name in plate.supports:
             member = (
                 self._model.bars.get(name) if kind == "bar"
@@ -2600,7 +2600,7 @@ class StructureScene(QWidget):
                 reverse = max(np.linalg.norm(endpoints[0] - edge[1]),
                               np.linalg.norm(endpoints[1] - edge[0]))
                 if min(direct, reverse) <= 1e-7:
-                    edge_settings[index] = saved.get(name, (0.0, 0.0))
+                    edge_settings[index] = saved.get(name, edge_settings.get(index, (0.0, 0.0)))
                     break
 
         if not edge_settings:
@@ -7454,11 +7454,6 @@ class StructureScene(QWidget):
                 verification_name = group_name or ", ".join(element.member_names)
                 bar_identifier = group_name or ", ".join(element.member_names)
             result = getattr(self._model, "verification_results", {}).get(element.key)
-            is_w_profile = bool(element.member_names) and all(
-                member_name in self._model.bars
-                and self._model.bars[member_name].section in {"W Laminado", "HP Laminado"}
-                for member_name in element.member_names
-            )
             if not result:
                 rate = "N/D"
             elif result.get("status") == "not_applicable":
@@ -7473,7 +7468,7 @@ class StructureScene(QWidget):
             else:
                 utilization = result.get("utilization")
                 rate = (
-                    f"{float(utilization):.0%}{'' if is_w_profile else '*'}"
+                    f"{float(utilization):.0%}"
                     if utilization is not None
                     else "X"
                 )
@@ -8065,16 +8060,7 @@ class StructureScene(QWidget):
 
     @staticmethod
     def _utilization_band_color(utilization: object) -> str | None:
-        try:
-            percent = float(utilization) * 100.0
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if np.isnan(percent):
-            return None
-        if percent >= 100.0:
-            return _UTILIZATION_LIMIT_COLOR
-        band = min(max(int(max(percent, 0.0) // 10.0), 0), 9)
-        return _UTILIZATION_COLOR_BANDS[band]
+        return utilization_band_color(utilization)
 
     def _verification_utilization_colors(self) -> dict[str, str]:
         if not self._utilization_thermometer_visible or not self._verification_palette_visible:
@@ -8086,11 +8072,9 @@ class StructureScene(QWidget):
             if not result:
                 # Elements shown as N/D have no utilization band; keep them
                 # visually distinct from both checked and failed members.
-                color = _VERIFICATION_UNAVAILABLE_COLOR
-            elif result.get("status") != "checked":
-                continue
+                color = UNAVAILABLE_UTILIZATION_COLOR
             elif result.get("utilization") is None:
-                color = _VERIFICATION_UNAVAILABLE_COLOR
+                color = UNAVAILABLE_UTILIZATION_COLOR
             else:
                 color = self._utilization_band_color(result.get("utilization"))
             if color is None:

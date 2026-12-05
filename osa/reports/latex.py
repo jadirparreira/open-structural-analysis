@@ -151,8 +151,14 @@ def preamble(style: DocumentStyle) -> str:
   \usepackage[T1]{{fontenc}}
   \usepackage{{lmodern}}
 \else
-  % XeTeX/LuaTeX (incluindo o Tectonic): Latin Modern via fontspec.
+  % XeTeX/LuaTeX (incluindo o Tectonic): declare the bundle fonts explicitly.
+  % This avoids fontspec resolving bold to the unavailable lmromandemi alias.
   \usepackage{{fontspec}}
+  \setmainfont{{lmroman10-regular.otf}}[
+    BoldFont=lmroman10-bold.otf,
+    ItalicFont=lmroman10-italic.otf,
+    BoldItalicFont=lmroman10-bold.otf
+  ]
 \fi
 \usepackage[brazil]{{babel}}
 \usepackage[a4paper,margin=2.2cm,headheight=14pt]{{geometry}}
@@ -269,9 +275,13 @@ def compile_latex(tex_path: str | Path, engine: str | None = None, timeout: floa
                 if name == "tectonic" else ""
             )
             raise LatexCompilationError(f"{name} terminou com erro.\n\n{tail}{hint}")
-        if name != "tectonic" and pass_index >= 1 and auxiliary.is_file():
-            if auxiliary.read_bytes() == previous_auxiliary:
-                break
+        if (
+            name != "tectonic"
+            and pass_index >= 1
+            and auxiliary.is_file()
+            and auxiliary.read_bytes() == previous_auxiliary
+        ):
+            break
     pdf = tex_path.with_suffix(".pdf")
     if not pdf.is_file():
         raise LatexCompilationError(f"{name} não gerou o arquivo {pdf.name}.")

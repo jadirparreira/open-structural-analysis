@@ -2,17 +2,17 @@ from math import isfinite
 
 from PySide6.QtCore import QRegularExpression, Signal
 from PySide6.QtGui import QPainterPath, QPen, QRegularExpressionValidator
-from .selector import SelectorComboBox
 from PySide6.QtWidgets import QStyle, QStyleOptionButton
 
-from osa.services import calculate_rigid_bar_stiffness
 from osa.memorial_data import calculation_memory
+from osa.services import calculate_rigid_bar_stiffness
 from osa.verification.elements import verification_elements
 
+from .calculation_memorial_dialog import CalculationMemorialDialog
 from .color_palette import HoneycombColorPalette
 from .common import *
-from .calculation_memorial_dialog import CalculationMemorialDialog
 from .group_positioning import group_endpoint_faces
+from .selector import SelectorComboBox
 from .window_frame import WindowFrame
 
 
@@ -621,6 +621,7 @@ class PropertyPanel(QFrame):
         self._node_component_button.hide()
         if self._verification_memory_button is not None:
             self._verification_memory_button.setEnabled(True)
+            self._verification_memory_button.setVisible(True)
         self.coordinates_title.hide()
         self.nodes_title.hide()
         self.solid_offsets_title.hide()
@@ -628,6 +629,15 @@ class PropertyPanel(QFrame):
         self.releases_title.hide()
         self.supports_title.hide()
         self._color_palette.hide()
+        verification_model_panel = (
+            section == "Memorial"
+            and not getattr(self.window, "_verification_calculator_mode", False)
+            and not getattr(self.window, "_verification_memorial_mode", False)
+        )
+        if verification_model_panel:
+            self.window.close_calculation_properties_panel(
+                self._calculation_properties_button,
+            )
         if kind == "plate":
             plate = self.window.model.plates[name]
             verification_mode = section == "Memorial"
@@ -649,13 +659,15 @@ class PropertyPanel(QFrame):
             self.verify_bar_button.setText("Verificar placa")
             self.verify_bar_button.setAccessibleName("Verificar placa isoladamente")
             self.verify_bar_button.setEnabled(False)
-            self.verify_bar_container.setVisible(verification_mode)
+            self.verify_bar_container.setVisible(verification_mode and not verification_model_panel)
             self.member_color_button.setVisible(section == "Geometria")
             self.member_color_button.setToolTip("Definir cor da placa")
             self.member_color_button.setAccessibleName("Definir cor da placa")
             if section == "Geometria":
                 self._set_member_color_button(plate.color)
-            self._calculation_properties_button.setVisible(verification_mode)
+            self._calculation_properties_button.setVisible(
+                verification_mode and not verification_model_panel
+            )
             self._calculation_properties_button.setEnabled(False)
             self._calculation_properties_button.setToolTip("Propriedades da placa indisponíveis")
             self.delete_button.hide()
@@ -831,10 +843,9 @@ class PropertyPanel(QFrame):
             return
         verification_mode = section == "Memorial"
         detailing_mode = section == "Detalhamento"
-        show_verify_bar = (
-            verification_mode and kind == "bar" and bool(names)
-        )
-        self.verify_bar_container.setVisible(show_verify_bar)
+        show_verify_bar = verification_mode and kind == "bar" and bool(names)
+        show_verification_actions = not verification_model_panel
+        self.verify_bar_container.setVisible(show_verify_bar and show_verification_actions)
         analysis_is_current = bool(self.window.model.analysis_results) and all(
             result.model_revision == self.window.model.revision
             for result in self.window.model.analysis_results
@@ -853,7 +864,7 @@ class PropertyPanel(QFrame):
         if kind == "bar":
             self.member_color_button.setAccessibleName("Definir cor da barra")
         self._calculation_properties_button.setVisible(
-            kind == "bar" and verification_mode and bool(names)
+            kind == "bar" and verification_mode and bool(names) and show_verification_actions
         )
         self._node_component_button.setVisible(
             kind == "node" and section == "Geometria" and len(names) == 1
@@ -934,6 +945,8 @@ class PropertyPanel(QFrame):
         self._verification_name_row.setVisible(False)
         for result_row in self._verification_result_rows:
             result_row.setVisible(verification_mode and kind == "bar")
+        if self._verification_memory_button is not None:
+            self._verification_memory_button.setVisible(show_verification_actions)
         if verification_mode and kind == "bar":
             group = self.window.model.verification_group_for(names[-1]) if names else None
             is_group = group is not None and set(names) == set(group["members"])
@@ -980,7 +993,7 @@ class PropertyPanel(QFrame):
                 if utilization is not None:
                     status_text = None
                     self._verification_result_values["utilization"].setText(
-                        f"{float(utilization):.2%}{'' if is_w_member else '*'}".replace(".", ",")
+                        f"{float(utilization):.2%}".replace(".", ",")
                     )
                     self._verification_result_values["critical_check"].setText(
                         str(element_result.get("critical_check", "N/D")).split(" — ", 1)[0]
@@ -3291,48 +3304,94 @@ class PropertyPanel(QFrame):
                     )
 
     def _show_plate_connections(self, name: str) -> None:
-        plate = self.window.model.plates[name]
+        model = self.window.model
+        plate = model.plates[name]
         edges = [
-            (index, self.window.model.plate_edge_bars(name, index, include_rigid=True))
+            (index, model.plate_edge_bars(name, index, include_rigid=True), model.plate_edge_plates(name, index))
             for index in range(len(plate.contour))
         ]
-        edges = [(index, bars) for index, bars in edges if bars]
+        edges = [(index, bars, neighbors) for index, bars, neighbors in edges if bars or neighbors]
         title = QLabel("Vinculações")
         title.setObjectName("propertySection")
         self._add_context_widget(title)
         if not edges:
-            message = QLabel("Sem arestas sobre barras. Arestas livres.")
+            message = QLabel("Sem arestas sobre barras ou placas vizinhas. Arestas livres.")
             message.setWordWrap(True)
             self._add_context_widget(message)
             return
         selector = SelectorComboBox()
         selector.setAccessibleName("Aresta da placa")
-        for index, bars in edges:
-            selector.addItem(f"Aresta {index + 1} — {', '.join(bars)}", index)
+        for index, bars, neighbors in edges:
+            names = (*bars, *dict.fromkeys(other for other, _edge in neighbors))
+            selector.addItem(f"Aresta {index + 1} — {', '.join(names)}", index)
+        destination = SelectorComboBox()
+        destination.setAccessibleName("Destino da vinculação da aresta da placa")
+        destination.setToolTip("Defina separadamente a ligação com barras e com placas vizinhas.")
         connection = SelectorComboBox()
         connection.setAccessibleName("Vinculação da aresta da placa")
-        for label, state in (("Livre", "free"), ("Apoiado", "supported"), ("Engastado", "fixed")):
+        connection.setPlaceholderText("Vinculações diferentes")
+        for label, state in (("Livre", "free"), ("Articulado", "supported"), ("Engastado", "fixed")):
             connection.addItem(label, state)
 
-        def select_edge(_index=0):
-            current = self.window.model.plates[name]
-            state = dict(current.edge_connections).get(selector.currentData(), "fixed")
+        def select_destination(_index=0):
+            current = model.plates[name]
+            edge = selector.currentData()
+            kind = destination.currentData()
+            states = []
+            if kind in {"bars", "both"}:
+                states.append(dict(current.edge_connections).get(edge, "fixed"))
+            if kind in {"plates", "both"}:
+                states.append(dict(current.edge_plate_connections).get(edge, "fixed"))
             with QSignalBlocker(connection):
-                connection.setCurrentIndex(connection.findData(state))
+                connection.setCurrentIndex(connection.findData(states[0]) if states and len(set(states)) == 1 else -1)
+
+        def select_edge(_index=0):
+            edge = selector.currentData()
+            bars = model.plate_edge_bars(name, edge, include_rigid=True)
+            neighbors = model.plate_edge_plates(name, edge)
+            previous = destination.currentData()
+            with QSignalBlocker(destination):
+                destination.clear()
+                if bars:
+                    destination.addItem(f"Barras — {', '.join(bars)}", "bars")
+                if neighbors:
+                    names = dict.fromkeys(other for other, _edge in neighbors)
+                    destination.addItem(f"Placas — {', '.join(names)}", "plates")
+                if bars and neighbors:
+                    destination.addItem("Barras e placas", "both")
+                index = destination.findData(previous)
+                destination.setCurrentIndex(max(0, index))
+            select_destination()
 
         def set_connection(_index):
-            if self._selected != ("plate", name) or name not in self.window.model.plates:
+            if self._selected != ("plate", name) or name not in model.plates or connection.currentData() is None:
                 return
-            values = dict(self.window.model.plates[name].edge_connections)
-            values[selector.currentData()] = connection.currentData()
-            self.window.model.update_plate(name, edge_connections=tuple(values.items()))
+            current = model.plates[name]
+            kind = destination.currentData()
+            changes = {}
+            for attribute, kinds in (("edge_connections", {"bars", "both"}),
+                                     ("edge_plate_connections", {"plates", "both"})):
+                if kind in kinds:
+                    values = dict(getattr(current, attribute))
+                    values[selector.currentData()] = connection.currentData()
+                    changes[attribute] = tuple(sorted(values.items()))
+            model.update_plate(name, **changes)
             self.window.refresh_scene()
 
         select_edge()
         selector.currentIndexChanged.connect(select_edge)
+        destination.currentIndexChanged.connect(select_destination)
         connection.currentIndexChanged.connect(set_connection)
         self._add_context_widget(selector)
-        self._add_context_widget(connection)
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(6)
+        for field in (destination, connection):
+            field.setMinimumWidth(0)
+            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            row_layout.addWidget(field, 1)
+        self._add_context_widget(row)
 
     def _plate_restriction_changed(self, name: str, index: int, restrained: bool) -> None:
         if self._selected != ("plate", name) or name not in self.window.model.plates:

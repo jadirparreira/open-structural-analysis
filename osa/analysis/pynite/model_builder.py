@@ -88,85 +88,15 @@ class ModelBuilder:
             if not math.isfinite(plate.thickness_mm) or plate.thickness_mm <= 0:
                 raise ValueError(f"Defina a seção e a espessura da placa '{plate.name}' antes de analisar.")
         plate_mesh = generate_plate_mesh(source.plates)
-        # Detect real analytical edge/bar overlaps, including plates created
-        # from coordinates (which need not contain explicit support references).
-        edge_interfaces = []
-        for plate in source.plates.values():
-            states = dict(plate.edge_connections)
-            for edge in range(len(plate.contour)):
-                bars = source.plate_edge_bars(plate.name, edge, include_rigid=True)
-                if bars:
-                    edge_interfaces.append((
-                        plate, edge, bars, states.get(edge, "fixed"),
-                    ))
+        from .plate_interfaces import build_plate_interfaces
 
-        def on_segment(point, start, end):
-            start, end, point = np.asarray(start), np.asarray(end), np.asarray(point)
-            vector = end - start
-            length2 = float(vector @ vector)
-            if length2 <= 1e-16:
-                return False
-            ratio = float((point - start) @ vector / length2)
-            return -1e-8 <= ratio <= 1 + 1e-8 and np.linalg.norm(point - start - ratio * vector) <= 1e-7
-
-        def interfaces_at(point):
-            return [
-                (plate, bars, state) for plate, edge, bars, state in edge_interfaces
-                if on_segment(point, plate.contour[edge], plate.contour[(edge + 1) % len(plate.contour)])
-                and any(on_segment(
-                    point,
-                    tuple(getattr(source.nodes[(source.bars.get(bar) or source.rigid_bars[bar]).start_node], axis) for axis in "xyz"),
-                    tuple(getattr(source.nodes[(source.bars.get(bar) or source.rigid_bars[bar]).end_node], axis) for axis in "xyz"),
-                ) for bar in bars)
-            ]
-
-        plate_node_names = []
-        beam_mesh_names = []
-        beam_mesh_members = []
-        for index, point in enumerate(plate_mesh.nodes, start=1):
-            coordinates = tuple(float(value) for value in point)
-            interfaces = interfaces_at(point)
-            separate = bool(interfaces) and not any(state == "fixed" for _, _, state in interfaces)
-            existing = next(
-                (node.name for node in source.nodes.values()
-                 if math.dist(coordinates, (node.x, node.y, node.z)) <= 1e-8),
-                None,
-            )
-            structural_node = existing
-            if separate:
-                existing = None
-            if existing is None:
-                existing = f"FE::N{index}"
-                target.add_node(existing, *coordinates)
-                target._osa_node_coordinates[existing] = coordinates
-                node_fixed_supports[existing] = [False] * 6
-                node_spring_stiffness[existing] = [0.0] * 6
-                node_spring_directions[existing] = [set() for _ in range(6)]
-            plate_node_names.append(existing)
-            if separate:
-                target._osa_disconnected_plate_nodes.add(existing)
-            connected = {bar for _, bars, state in interfaces if state != "free" for bar in bars}
-            beam_node = existing
-            if separate and connected:
-                beam_node = structural_node or f"FE::BeamN{index}"
-                if beam_node not in target.nodes:
-                    target.add_node(beam_node, *coordinates)
-                    target._osa_node_coordinates[beam_node] = coordinates
-                from .plate_connections import PlateTranslationLink
-                stiffness = max(
-                    source.materials[plate.material][0] * plate.thickness_mm / 1000.0
-                    for plate, _, state in interfaces if state == "supported"
-                ) * 1e5
-                link_name = f"FE::PlateLink{index}"
-                target.springs[link_name] = PlateTranslationLink(
-                    link_name, target.nodes[existing], target.nodes[beam_node], stiffness,
-                    target.load_combos,
-                )
-            beam_mesh_names.append(beam_node)
-            beam_mesh_members.append(connected)
+        plate_node_names, beam_mesh_names, beam_mesh_members = build_plate_interfaces(
+            source, target, plate_mesh, node_fixed_supports,
+            node_spring_stiffness, node_spring_directions,
+        )
         # Articulated beam ends can now have a separate plate node. Revisit
         # their unused rotational DOFs using actual solver connectivity.
-        for name in self._rotationally_unconnected_nodes(source, set(plate_node_names)):
+        for name in self._rotationally_unconnected_nodes(source, set(plate_node_names.values())):
             for dof in range(3, 6):
                 if source.nodes[name].support_stiffness[dof] <= 0:
                     node_fixed_supports[name][dof] = True
@@ -189,7 +119,7 @@ class ModelBuilder:
             plate_elements = []
             for index, connectivity in enumerate(plate_mesh.elements[plate.name], start=1):
                 element_name = f"{plate.name}::Q{index}"
-                node_names = tuple(plate_node_names[node_index] for node_index in connectivity)
+                node_names = tuple(plate_node_names[(plate.name, node_index)] for node_index in connectivity)
                 coordinates = tuple(tuple(float(value) for value in plate_mesh.nodes[node_index])
                                     for node_index in connectivity)
                 target.add_quad(
@@ -228,7 +158,7 @@ class ModelBuilder:
                 for node_index in connectivity:
                     tributary_areas[node_index] = tributary_areas.get(node_index, 0.0) + area / 4.0
             for node_index, tributary_area in tributary_areas.items():
-                node_name = plate_node_names[node_index]
+                node_name = plate_node_names[(plate.name, node_index)]
                 for dof in range(3):
                     if not plate.restrictions[dof]:
                         continue

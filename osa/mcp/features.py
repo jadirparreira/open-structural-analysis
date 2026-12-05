@@ -49,11 +49,12 @@ class CurrentFeatures(ProjectFeatures):
             },
             "plate_result_display_modes": dict(PLATE_RESULT_DISPLAY_MODES),
             "plate_edge_connections": {
-                "states": {"free": "Livre", "supported": "Apoiado", "fixed": "Engastado"},
+                "states": {"free": "Livre", "supported": "Articulado", "fixed": "Engastado"},
                 "edge_index_base": 0,
                 "new_plate_default": "supported",
                 "update_behavior": "Somente as arestas informadas são alteradas; as demais são preservadas.",
-                "geometry": "A vinculação só atua nos trechos da aresta coincidentes com barras.",
+                "geometry": "edge_connections liga a barras; edge_plate_connections liga a placas vizinhas.",
+                "plate_interface_update": "A alteração entre placas é refletida na aresta vizinha.",
             },
             "plate_postprocessing": self._plate_postprocessing_info(),
             "deprecated_options": {
@@ -79,7 +80,7 @@ class CurrentFeatures(ProjectFeatures):
         }
 
     def list_plates(self) -> dict[str, Any]:
-        """Lista placas e arestas com índice base 0, coordenadas, barras e vinculação efetiva; configurable=false indica aresta sem barra, naturalmente livre."""
+        """Lista placas e arestas com índice base 0, coordenadas, barras e vinculações independentes a barras e placas; configurable=false indica aresta sem interface."""
         return {
             "revision": self.model.revision,
             "plates": [self._plate_payload(plate) for plate in self.model.plates.values()],
@@ -87,9 +88,11 @@ class CurrentFeatures(ProjectFeatures):
 
     def _plate_payload(self, plate) -> dict[str, Any]:
         states = dict(plate.edge_connections)
+        plate_states = dict(plate.edge_plate_connections)
         edges = []
         for index, start in enumerate(plate.contour):
             bars = self.model.plate_edge_bars(plate.name, index, include_rigid=True)
+            neighbors = self.model.plate_edge_plates(plate.name, index)
             edges.append({
                 "edge_index": index,
                 "label": f"Aresta {index + 1}",
@@ -97,7 +100,9 @@ class CurrentFeatures(ProjectFeatures):
                 "end": plate.contour[(index + 1) % len(plate.contour)],
                 "boundary_members": list(bars),
                 "state": states.get(index, "fixed") if bars else "free",
-                "configurable": bool(bars),
+                "configurable": bool(bars or neighbors),
+                "neighboring_plates": [{"name": other, "edge_index": edge} for other, edge in neighbors],
+                "plate_state": plate_states.get(index, "fixed") if neighbors else "free",
             })
         return {**asdict(plate), "display_name": self.model.plate_display_names.get(plate.name, ""),
                 "edges": edges}
@@ -119,8 +124,9 @@ class CurrentFeatures(ProjectFeatures):
         restriction_stiffness: list[float] | None = None,
         restriction_directions: list[str] | None = None,
         edge_connections: list[PlateEdgeConnection] | None = None,
+        edge_plate_connections: list[PlateEdgeConnection] | None = None,
     ) -> dict[str, Any]:
-        """Cria placa: contorno m, espessura mm, molas kN/m³. edge_connections: [{edge_index: 0, state: supported}]; índices iniciam em 0; free=Livre, supported=Apoiado (padrão), fixed=Engastado."""
+        """Cria placa: edge_connections liga a barras; edge_plate_connections liga a placas vizinhas. Contorno m, espessura mm, molas kN/m³. edge_connections: [{edge_index: 0, state: supported}]; índices iniciam em 0; free=Livre, supported=Articulado (padrão), fixed=Engastado."""
         kwargs = {
             key: value
             for key, value in {
@@ -133,6 +139,10 @@ class CurrentFeatures(ProjectFeatures):
         if edge_connections is not None:
             kwargs["edge_connections"] = self._merge_plate_connections(
                 edge_connections, len(contour), tuple((index, "supported") for index in range(len(contour))),
+            )
+        if edge_plate_connections is not None:
+            kwargs["edge_plate_connections"] = self._merge_plate_connections(
+                edge_plate_connections, len(contour), tuple((index, "supported") for index in range(len(contour))),
             )
         plate = self.model.add_plate(
             contour, thickness_mm=thickness_mm, material=material, supports=supports or (), **kwargs
@@ -152,8 +162,9 @@ class CurrentFeatures(ProjectFeatures):
         restriction_stiffness: list[float] | None = None,
         restriction_directions: list[str] | None = None,
         edge_connections: list[PlateEdgeConnection] | None = None,
+        edge_plate_connections: list[PlateEdgeConnection] | None = None,
     ) -> dict[str, Any]:
-        """Atualiza placa: espessura mm; deslocamento visual m; molas kN/m³; edge_positioning=[barra,mm,graus]. edge_connections=[{edge_index: 0, state: fixed}]: altera só as arestas informadas. Consulte list_plates.edges; índice 0 corresponde à Aresta 1. Estados free=Livre, supported=Apoiado, fixed=Engastado."""
+        """Atualiza placa: edge_connections liga a barras; edge_plate_connections liga a placas vizinhas. Espessura mm; deslocamento visual m; molas kN/m³; edge_positioning=[barra,mm,graus]. edge_connections=[{edge_index: 0, state: fixed}]: altera só as arestas informadas. Consulte list_plates.edges; índice 0 corresponde à Aresta 1. Estados free=Livre, supported=Articulado, fixed=Engastado."""
         if plate_name not in self.model.plates:
             raise ValueError(f"Placa '{plate_name}' não encontrada.")
         connections = None
@@ -161,6 +172,12 @@ class CurrentFeatures(ProjectFeatures):
             plate = self.model.plates[plate_name]
             connections = self._merge_plate_connections(
                 edge_connections, len(plate.contour), plate.edge_connections,
+            )
+        plate_connections = None
+        if edge_plate_connections is not None:
+            plate = self.model.plates[plate_name]
+            plate_connections = self._merge_plate_connections(
+                edge_plate_connections, len(plate.contour), plate.edge_plate_connections,
             )
         self.model.update_plate(
             plate_name,
@@ -173,6 +190,7 @@ class CurrentFeatures(ProjectFeatures):
             restriction_stiffness=restriction_stiffness,
             restriction_directions=restriction_directions,
             edge_connections=connections,
+            edge_plate_connections=plate_connections,
         )
         self._notify_model_changed()
         return {"revision": self.model.revision, "plate": self._plate_payload(self.model.plates[plate_name])}

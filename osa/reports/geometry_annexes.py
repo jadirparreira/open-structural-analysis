@@ -180,8 +180,17 @@ def geometry_annexes(model, enabled=None):
                 connections = dict(plate.edge_connections)
                 for index, node_name in enumerate(vertices):
                     supports = _edge_supports(model, plate, index)
-                    state = connections.get(index, "fixed") if supports else "free"
-                    label = {"free": "Livre", "supported": "Apoiado", "fixed": "Engastado"}.get(state, state)
+                    bars = model.plate_edge_bars(plate.name, index, include_rigid=True)
+                    state = connections.get(index, "fixed") if bars else "free"
+                    labels = {"free": "Livre", "supported": "Articulado", "fixed": "Engastado"}
+                    neighbors = model.plate_edge_plates(plate.name, index)
+                    bar_label = labels.get(state, state)
+                    if neighbors:
+                        plate_state = dict(plate.edge_plate_connections).get(index, "fixed")
+                        label = ((f"Barras: {bar_label}; " if bars else "")
+                                 + f"Placas: {labels[plate_state]}")
+                    else:
+                        label = bar_label
                     rows.append((
                         plate.name, str(index + 1), node_name, vertices[(index + 1) % len(vertices)],
                         label, "; ".join(supports) or "—",

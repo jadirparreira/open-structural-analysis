@@ -85,6 +85,7 @@ class StructuralModel:
         restriction_directions=("=", "=", "="),
         allow_warped=False,
         edge_connections=None,
+        edge_plate_connections=None,
     ) -> Plate:
         from osa.services.plate_contour import plate_contour
 
@@ -129,7 +130,7 @@ class StructuralModel:
         positioning_displacement = float(positioning_displacement)
         if not math.isfinite(positioning_displacement):
             raise ValueError("O deslocamento de posicionamento deve ser finito.")
-        edge_positioning = self._validated_plate_edge_positioning(edge_positioning, supports)
+        edge_positioning = self._validated_plate_edge_positioning(edge_positioning, supports, len(ordered))
         restrictions = self._validated_plate_restrictions(restrictions)
         restriction_stiffness = self._validated_plate_restriction_stiffness(
             restriction_stiffness,
@@ -178,9 +179,15 @@ class StructuralModel:
                 if edge_connections is None else edge_connections,
                 len(ordered),
             ),
+            edge_plate_connections=self._validated_plate_edge_connections(
+                tuple((index, "supported") for index in range(len(ordered)))
+                if edge_plate_connections is None else edge_plate_connections,
+                len(ordered),
+            ),
         )
         self.nodes.update(new_nodes)
         self.plates[name] = plate
+        self._sync_neighbor_plate_connections(name, plate.edge_plate_connections)
         self._touch()
         return plate
 
@@ -190,6 +197,7 @@ class StructuralModel:
         restrictions=None, restriction_stiffness=None,
         restriction_directions=None,
         edge_connections=None,
+        edge_plate_connections=None,
     ) -> None:
         plate = self.plates[name]
         if color is None:
@@ -215,7 +223,7 @@ class StructuralModel:
             raise ValueError("O deslocamento de posicionamento deve ser finito.")
         edges = (
             plate.edge_positioning if edge_positioning is None
-            else self._validated_plate_edge_positioning(edge_positioning, plate.supports)
+            else self._validated_plate_edge_positioning(edge_positioning, plate.supports, len(plate.contour))
         )
         restrictions = (
             plate.restrictions if restrictions is None
@@ -236,10 +244,26 @@ class StructuralModel:
             restriction_directions=restriction_directions,
             edge_connections=(plate.edge_connections if edge_connections is None else
                               self._validated_plate_edge_connections(edge_connections, len(plate.contour))),
+            edge_plate_connections=(plate.edge_plate_connections if edge_plate_connections is None else
+                                    self._validated_plate_edge_connections(edge_plate_connections, len(plate.contour))),
         )
         if updated != plate:
             self.plates[name] = updated
+            if edge_plate_connections is not None:
+                previous = dict(plate.edge_plate_connections)
+                self._sync_neighbor_plate_connections(name, (
+                    (edge, state) for edge, state in updated.edge_plate_connections
+                    if state != previous.get(edge, "fixed")
+                ))
             self._touch()
+
+    def _sync_neighbor_plate_connections(self, name, connections):
+        for edge, state in connections:
+            for other_name, other_edge in self.plate_edge_plates(name, edge):
+                other = self.plates[other_name]
+                values = dict(other.edge_plate_connections)
+                values[other_edge] = state
+                self.plates[other_name] = replace(other, edge_plate_connections=tuple(sorted(values.items())))
 
     @staticmethod
     def _validated_plate_edge_connections(values, edge_count):
@@ -281,8 +305,10 @@ class StructuralModel:
         return values
 
     @staticmethod
-    def _validated_plate_edge_positioning(values, supports):
-        valid_names = {name for _kind, name in supports}
+    def _validated_plate_edge_positioning(values, supports, edge_count):
+        valid_names = {name for _kind, name in supports} | {
+            f"Aresta {index + 1}" for index in range(edge_count)
+        }
         normalized = []
         seen = set()
         for item in values:
@@ -500,6 +526,8 @@ class StructuralModel:
         first_plate = candidate.add_plate(
             first_contour, name=name, supports=child_supports(first_contour),
             edge_connections=self._remap_plate_edge_connections((source,), first_contour),
+            edge_plate_connections=self._remap_plate_edge_connections(
+                (source,), first_contour, attribute="edge_plate_connections"),
             edge_positioning=tuple(
                 item for item in source.edge_positioning
                 if item[0] in {support_name for _kind, support_name in child_supports(first_contour)}
@@ -512,6 +540,8 @@ class StructuralModel:
         second_plate = candidate.add_plate(
             second_contour, supports=second_supports,
             edge_connections=self._remap_plate_edge_connections((source,), second_contour),
+            edge_plate_connections=self._remap_plate_edge_connections(
+                (source,), second_contour, attribute="edge_plate_connections"),
             edge_positioning=tuple(
                 item for item in source.edge_positioning
                 if item[0] in {support_name for _kind, support_name in second_supports}
@@ -661,6 +691,8 @@ class StructuralModel:
         merged = candidate.add_plate(
             merged_contour,
             edge_connections=self._remap_plate_edge_connections((first, second), merged_contour),
+            edge_plate_connections=self._remap_plate_edge_connections(
+                (first, second), merged_contour, attribute="edge_plate_connections"),
             name=first_name,
             supports=supports,
             color=first.color,
@@ -749,13 +781,13 @@ class StructuralModel:
         self._touch()
         return self.plates[first_name]
 
-    def _remap_plate_edge_connections(self, plates, contour):
+    def _remap_plate_edge_connections(self, plates, contour, *, attribute="edge_connections"):
         result = []
         for index, start in enumerate(contour):
             end = contour[(index + 1) % len(contour)]
             states = set()
             for plate in plates:
-                values = dict(plate.edge_connections)
+                values = dict(getattr(plate, attribute))
                 for old_index, old_start in enumerate(plate.contour):
                     old_end = plate.contour[(old_index + 1) % len(plate.contour)]
                     if self._plate_contours_share_edge((start, end), (old_start, old_end)):
@@ -765,6 +797,17 @@ class StructuralModel:
             if states and states != {"fixed"}:
                 result.append((index, next(iter(states))))
         return tuple(result)
+
+    def plate_edge_plates(self, name: str, edge_index: int) -> tuple[tuple[str, int], ...]:
+        """Find neighboring plate edges with a nonzero analytical overlap."""
+        plate = self.plates[name]
+        edge = (plate.contour[edge_index], plate.contour[(edge_index + 1) % len(plate.contour)])
+        return tuple(
+            (other.name, index)
+            for other in self.plates.values() if other.name != name
+            for index, start in enumerate(other.contour)
+            if self._plate_contours_share_edge(edge, (start, other.contour[(index + 1) % len(other.contour)]))
+        )
 
     def plate_edge_bars(self, name: str, edge_index: int, *, include_rigid=False) -> tuple[str, ...]:
         """Find bars overlapping the analytical plate edge by a nonzero length."""
@@ -842,8 +885,6 @@ class StructuralModel:
 
             unit = tuple(value / length for value in axis)
             projections = (
-                0.0,
-                length,
                 sum(offset[index] * unit[index] for index in range(3)),
                 sum((b1[index] - a0[index]) * unit[index] for index in range(3)),
             )
@@ -862,7 +903,8 @@ class StructuralModel:
                              if bar in (self.bars if kind == "bar" else self.rigid_bars))
             if supports != plate.supports:
                 self.plates[name] = replace(plate, supports=supports)
-        self.analysis_results.clear()
+        if not getattr(self, "_preserve_analysis_on_touch", False):
+            self.analysis_results.clear()
         self.verification_results.clear()
         self._restraint_lengths_cache = None
         self.verification_element_names = {

@@ -70,7 +70,7 @@ def test_annexes_preserve_restraints_local_endpoints_and_plate_edge_states(model
     assert "B1 & A & N1 & L & R & R & R & L & R" in text
     assert r"B1 & B & N2 & R & R & L & R & F=35\% & R" in text
     assert "P1 & R & E=1500,000 (-) & L" in text
-    assert "P1 & 1 & N1 & N2 & Apoiado & Barra B1" in text
+    assert "P1 & 1 & N1 & N2 & Articulado & Barra B1" in text
     assert "P1 & 2 & N2 & N3 & Livre & BR N2-N3" in text
     assert "P1 & 3 & N3 & N4 & Livre & ---" in text
     assert "P1 & 4 & N4 & N1 & Livre & ---" in text
@@ -113,13 +113,13 @@ def test_plate_edges_detect_real_interfaces_without_self_or_corner_supports(mode
     # Shares the actual top edge. P1's configured supported connection now applies.
     neighbor = model.add_plate(((0., 3., 0.), (4., 3., 0.), (4., 4., 0.), (0., 4., 0.)))
     text = geometry_annexes(model)
-    assert f"P1 & 3 & N3 & N4 & Apoiado & Placa {neighbor.name}" in text
+    assert f"P1 & 3 & N3 & N4 & Placas: Articulado & Placa {neighbor.name}" in text
     # A bar overlapping an edge is detected even without an explicit support reference.
     model.add_bar("B2", "N4", "N1")
     assert not any(name == "B2" for _kind, name in plate.supports)
     text = geometry_annexes(model)
     assert "P1 & 4 & N4 & N1 & Engastado & Barra B2" in text
-    assert "P1 & 3 & N3 & N4 & Apoiado & Placa P1" not in text
+    assert "P1 & 3 & N3 & N4 & Placas: Articulado & Placa P1" not in text
 
 
 def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
@@ -166,3 +166,12 @@ def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
     dialog.close()
     reopened.close()
     app.processEvents()
+
+
+def test_explicit_plate_annex_distinguishes_bar_and_neighbor_connections(model):
+    model.add_plate(((0, -2, 0), (4, -2, 0), (4, 0, 0), (0, 0, 0)))
+    model.update_plate('P1', edge_plate_connections=((0, 'fixed'),))
+    text = geometry_annexes(model, {'plates_connections': True})
+    assert 'Barras: Articulado; Placas: Engastado' in text
+    assert 'Barra B1; Placa P2' in text
+    assert 'Apoiado' not in text

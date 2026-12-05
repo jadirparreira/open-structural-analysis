@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from threading import RLock
 
 from PySide6.QtCore import QByteArray, QRectF, QSizeF
-from PySide6.QtGui import QPainter, QTextDocument, QTextFormat, QPyTextObject
+from PySide6.QtGui import QPainter, QPyTextObject, QTextDocument, QTextFormat
 from PySide6.QtSvg import QSvgRenderer
+
+_EQUATION_RENDER_LOCK = RLock()
 
 EQUATION_OBJECT_TYPE = int(QTextFormat.ObjectTypes.UserObject) + 1
 EQUATION_SVG_PROPERTY = int(QTextFormat.Property.UserProperty) + 1
@@ -22,16 +25,17 @@ def equation_svg(latex: str, color: str = "#57606a", font_size: float = 13.0) ->
         from matplotlib.mathtext import math_to_image
 
         svg = BytesIO()
-        math_to_image(
-            f"${latex}$",
-            svg,
-            format="svg",
-            dpi=120,
-            color=color,
-            prop=FontProperties(size=font_size),
-        )
+        with _EQUATION_RENDER_LOCK:
+            math_to_image(
+                f"${latex}$",
+                svg,
+                format="svg",
+                dpi=120,
+                color=color,
+                prop=FontProperties(size=font_size),
+            )
         return svg.getvalue()
-    except Exception:
+    except Exception:  # noqa: BLE001 - Unsupported MathText must not hide the memorial.
         # Keep the memorial readable if one MathText expression is unsupported.
         return None
 

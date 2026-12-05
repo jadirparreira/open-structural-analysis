@@ -468,7 +468,8 @@ class DisplacementPanel(QFrame):
         self._clear_plate_edge_inputs()
         self._plate_edge_content.setMinimumHeight(0)
         saved = {name: (offset, angle) for name, offset, angle in plate.edge_positioning}
-        for edge_index, (_kind, edge_name) in enumerate(plate.supports):
+        for edge_index in range(len(plate.contour)):
+            edge_name = self.window._plate_positioning_edge_name(plate, edge_index)
             offset, angle = saved.get(edge_name, (0.0, 0.0))
             label_row = edge_index * 2
             field_row = label_row + 1
@@ -501,7 +502,7 @@ class DisplacementPanel(QFrame):
                 self._plate_edge_grid.addWidget(box, field_row, column)
                 self._plate_edge_inputs[(edge_name, role)] = field
                 self._plate_edge_widgets.extend((label, box))
-        edge_count = len(plate.supports)
+        edge_count = len(plate.contour)
         self._plate_edge_scroll.setVisible(edge_count > 0)
         self._plate_edge_grid.activate()
         visible_rows = min(edge_count, 4) * 2
@@ -564,10 +565,7 @@ class DisplacementPanel(QFrame):
             self._configure_plate_edge_inputs(plate)
             return
         values[edge_name] = (offset, angle)
-        ordered = tuple(
-            (name, *values.get(name, (0.0, 0.0)))
-            for _kind, name in plate.supports
-        )
+        ordered = tuple((name, *value) for name, value in values.items())
         try:
             self.window.model_service.update_plate_edge_positioning(
                 plate_name, ordered,

@@ -309,6 +309,12 @@ class FloatingPalette(QFrame):
         self.toggle_group("Geometria", animate=False)
         _register_palette_tooltips(self)
 
+    def set_analysis_stale(self, stale: bool) -> None:
+        filename = "analysis-cpu-refresh.svg" if stale else "analysis-cpu.svg"
+        button = self._primary_buttons.get("Análise")
+        if button is not None:
+            button.setIcon(QIcon(str(Path(__file__).parents[1] / "resources" / "icons" / filename)))
+
     def _add_group(
         self,
         name: str,
@@ -817,9 +823,7 @@ class VerificationTopPalette(QFrame):
         self.verify_button.installEventFilter(self)
         self.verify_button.setStyleSheet(self.group_button.styleSheet())
         layout.addWidget(self.verify_button)
-        utilization_tooltip = (
-            "Taxa de utilização; * indica valor parcial com aviso no memorial de cálculo"
-        )
+        utilization_tooltip = "Taxa de utilização"
         self.utilization_button.setToolTip(utilization_tooltip)
         self.utilization_button.setProperty("paletteTooltip", utilization_tooltip)
         self.utilization_button.setAccessibleName(utilization_tooltip)

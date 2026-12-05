@@ -150,7 +150,7 @@ class Plate:
     # Deslocamento visual em metros ao longo da normal global orientada do plano.
     positioning_displacement: float = 0.0
     # Só afetam a geometria exibida no detalhamento; a análise usa plate.contour.
-    # Itens: nome da barra de contorno, deslocamento (mm), inclinação (graus).
+    # Itens: barra de contorno ou "Aresta N", deslocamento (mm), inclinação (graus).
     edge_positioning: tuple[tuple[str, float, float], ...] = ()
     # References to solids subtracted from this plate in detailing only.
     detail_subtractions: tuple[tuple[str, str], ...] = ()
@@ -164,6 +164,8 @@ class Plate:
     vertex_nodes: tuple[str, ...] = ()
     # Sparse contour-edge overrides: free, supported, fixed. Missing = legacy fixed.
     edge_connections: tuple[tuple[int, str], ...] = ()
+    # Independent plate-to-plate interface; missing overrides preserve legacy continuity.
+    edge_plate_connections: tuple[tuple[int, str], ...] = ()
 
 
 # Compatibilidade pública com o nome utilizado até agora.

@@ -37,6 +37,16 @@ def click(window, kind, name):
     window.scene.element_clicked.emit(kind, name, window.scene.element_center(kind, name))
 
 
+def plate_connection_selectors(window):
+    from osa.ui.selector import SelectorComboBox
+
+    return {
+        field.accessibleName(): field
+        for root in window.properties._context_widgets
+        for field in ([root] if isinstance(root, SelectorComboBox) else root.findChildren(SelectorComboBox))
+    }
+
+
 def test_geometry_visibility_commands_hide_and_reveal_plates(window):
     plate = window.model.add_plate(((0., 0., 0.), (4., 0., 0.), (4., 3., 0.), (0., 3., 0.)))
     window.model.add_scene_view("Sem laje")
@@ -76,6 +86,142 @@ def test_closed_contour_create_inspect_save_delete(window, tmp_path):
     assert not window.model.plates
 
 
+def test_plate_mode_switch_preserves_edges_selection_and_preview(window):
+    switch = window.plate_placement_editor.placement_mode_switch
+    window.scene._snap_types['endpoint'] = False
+    window.start_plate_placement()
+    click(window, 'bar', 'B1')
+    switch._buttons['exact'].click()
+    window._handle_member_placement_point((4, 0, 0))
+    window._handle_member_placement_point((4, 3, 0))
+    edges = list(window._plate_manual_segments)
+    vertices = list(window._plate_point_vertices)
+
+    for _ in range(2):
+        switch._buttons['bars'].click()
+        assert not window.scene._snap_types['endpoint']
+        assert window.scene._selected_elements == (('bar', 'B1'),)
+        switch._buttons['exact'].click()
+        assert window.scene._snap_types['endpoint']
+        assert window._plate_manual_segments == edges
+        assert window._plate_point_vertices == vertices
+        assert window._plate_selection == [('bar', 'B1')]
+        assert window.scene._selected_elements == (('bar', 'B1'),)
+        assert len(window.scene._plate_manual_actors) == len(edges)
+        assert tuple(window.scene._member_preview_start) == vertices[-1]
+
+    window._handle_member_placement_point((0, 3, 0))
+    window._confirm_command_selection()
+    assert set(window.model.plates['P1'].contour) == {
+        (0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0),
+    }
+    assert ('bar', 'B1') in window.model.plates['P1'].supports
+    assert not window.scene._snap_types['endpoint']
+
+
+@pytest.mark.parametrize('finish', ['bar', 'automatic', 'exact'])
+def test_plate_mixed_contour_survives_switches_and_closes(window, finish):
+    switch = window.plate_placement_editor.placement_mode_switch
+    switch._buttons['exact'].click()
+    window.start_plate_placement()
+    window._handle_member_placement_point((0, 0, 0))
+    window._handle_member_placement_point((4, 0, 0))
+    switch._buttons['bars'].click()
+    click(window, 'bar', 'B1')  # An existing coordinate edge must not be duplicated.
+    assert window._plate_selection == []
+    click(window, 'bar', 'B2')
+    switch._buttons['exact'].click()
+    window._handle_member_placement_point((4, 3, 0))
+    window._handle_member_placement_point((0, 3, 0))
+    if finish == 'exact':
+        window._confirm_command_selection()
+    else:
+        switch._buttons['bars'].click()
+        if finish == 'bar':
+            click(window, 'rigid_bar', 'N4-N1')
+        else:
+            window._plate_closure_mode = 'automatico'
+            window._confirm_command_selection()
+    plate = window.model.plates['P1']
+    assert set(plate.contour) == {(0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)}
+    assert ('bar', 'B2') in plate.supports
+    assert window._command_mode is None
+
+
+def test_cancel_mixed_plate_clears_draft_before_next_placement(window):
+    window.start_plate_placement()
+    click(window, 'bar', 'B1')
+    window.plate_placement_editor.placement_mode_switch._buttons['exact'].click()
+    window._handle_member_placement_point((4, 0, 0))
+    window._handle_member_placement_point((4, 3, 0))
+    window.cancel_member_placement()
+    window.start_plate_placement()
+    assert window._plate_selection == []
+    assert window._plate_segments == []
+    assert window._plate_manual_segments == []
+    assert window._plate_point_vertices == []
+    assert not window.model.plates
+
+
+@pytest.mark.parametrize('finish', ['enter', 'first_vertex'])
+def test_exact_plate_closes_after_switching_without_selecting_bars(window, finish):
+    switch = window.plate_placement_editor.placement_mode_switch
+    switch._buttons['exact'].click()
+    window.start_plate_placement()
+    for point in ((0, 0, 0), (4, 0, 0), (4, 3, 0)):
+        window._handle_member_placement_point(point)
+    switch._buttons['bars'].click()
+    switch._buttons['exact'].click()
+    if finish == 'enter':
+        window._confirm_command_selection()
+    else:
+        window._handle_member_placement_point((0, 0, 0))
+    assert set(window.model.plates['P1'].contour) == {(0, 0, 0), (4, 0, 0), (4, 3, 0)}
+
+
+@pytest.mark.parametrize('start_with_points', [False, True])
+def test_mixed_plate_closes_on_last_exact_edge_without_enter(window, start_with_points):
+    switch = window.plate_placement_editor.placement_mode_switch
+    window.scene._snap_types['endpoint'] = False
+    switch._buttons['exact' if start_with_points else 'bars'].click()
+    window.start_plate_placement()
+    if start_with_points:
+        window._handle_member_placement_point((0, 0, 0))
+        window._handle_member_placement_point((4, 0, 0))
+        switch._buttons['bars'].click()
+        click(window, 'bar', 'B2')
+    else:
+        click(window, 'bar', 'B1')
+        click(window, 'bar', 'B2')
+    switch._buttons['exact'].click()
+    window._handle_member_placement_point((4, 3, 0))
+    window._handle_member_placement_point((0, 3, 0))
+    assert not window.model.plates
+    assert window._command_mode == 'plate_point_placement'
+    window._handle_member_placement_point((0, 0, 0))
+
+    plate = window.model.plates['P1']
+    assert set(plate.contour) == {(0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)}
+    assert ('bar', 'B2') in plate.supports
+    assert window._command_mode is None
+    assert not window.plate_placement_editor.isVisible()
+    assert not window.scene._plate_manual_actors
+    assert window.scene._member_preview_start is None
+    assert not window.scene._snap_types['endpoint']
+
+
+def test_mixed_plate_closes_with_only_two_exact_points(window):
+    window.start_plate_placement()
+    click(window, 'bar', 'B1')
+    click(window, 'bar', 'B2')
+    window.plate_placement_editor.placement_mode_switch._buttons['exact'].click()
+    window._handle_member_placement_point((4, 3, 0))
+    assert not window.model.plates
+    window._handle_member_placement_point((0, 0, 0))
+    assert set(window.model.plates['P1'].contour) == {(0, 0, 0), (4, 0, 0), (4, 3, 0)}
+    assert window._command_mode is None
+
+
 def test_plate_connections_use_standard_selectors_and_hide_edges_without_bars(window):
     from osa.ui.selector import SelectorComboBox
 
@@ -87,15 +233,13 @@ def test_plate_connections_use_standard_selectors_and_hide_edges_without_bars(wi
     edges = selectors['Aresta da placa']
     connection = selectors['Vinculação da aresta da placa']
     assert edges.count() == 3
-    assert [connection.itemText(index) for index in range(3)] == ['Livre', 'Apoiado', 'Engastado']
+    assert [connection.itemText(index) for index in range(3)] == ['Livre', 'Articulado', 'Engastado']
     assert connection.currentData() == 'supported'
     edge = edges.currentData()
     connection.setCurrentIndex(connection.findData('free'))
     assert dict(window.model.plates['P1'].edge_connections)[edge] == 'free'
     window.properties.show_for('plate', 'P1', 'Geometria')
-    connection = next(field for field in window.properties._context_widgets
-                      if isinstance(field, SelectorComboBox)
-                      and field.accessibleName() == 'Vinculação da aresta da placa')
+    connection = plate_connection_selectors(window)['Vinculação da aresta da placa']
     assert connection.currentData() == 'free'
 
 
@@ -116,8 +260,6 @@ def test_plate_connection_symbols_follow_the_common_visibility_toggle_and_refres
 
 
 def test_mcp_plate_connection_edit_updates_the_selected_panel_and_symbols(window):
-    from osa.ui.selector import SelectorComboBox
-
     window.model.add_plate(((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)))
     window.refresh_scene()
     click(window, 'plate', 'P1')
@@ -127,9 +269,7 @@ def test_mcp_plate_connection_edit_updates_the_selected_panel_and_symbols(window
         'P1', edge_connections=[{'edge_index': 0, 'state': 'fixed'}],
     )
     QApplication.processEvents()
-    connection = next(field for field in window.properties._context_widgets
-                      if isinstance(field, SelectorComboBox)
-                      and field.accessibleName() == 'Vinculação da aresta da placa')
+    connection = plate_connection_selectors(window)['Vinculação da aresta da placa']
     assert connection.currentData() == 'fixed'
     after = window.scene._plate_connection_actors['P1'].GetMapper().GetInput().GetNumberOfLines()
     assert after < before
@@ -799,3 +939,57 @@ def test_support_reactions_overlay_nodes_and_supports_and_clear_on_view_changes(
     assert overlay.GetViewProps().GetNumberOfItems() == len(scene._result_actors)
     scene.set_analysis_result('Result', 'Normal')
     assert overlay.GetViewProps().GetNumberOfItems() == 0
+
+
+def test_plate_connection_selector_separates_bars_neighbors_and_both(window):
+    model = window.model
+    model.add_plate(((0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)))
+    model.add_plate(((4, 0, 0), (6, 0, 0), (6, 3, 0), (4, 3, 0)))
+
+    def controls():
+        panel = window.properties
+        panel.show_for('plate', 'P1', 'Geometria')
+        fields = plate_connection_selectors(window)
+        edge = fields['Aresta da placa']
+        edge.setCurrentIndex(edge.findData(1))
+        return (fields['Destino da vinculação da aresta da placa'],
+                fields['Vinculação da aresta da placa'])
+
+    destination, state = controls()
+    assert [destination.itemData(i) for i in range(destination.count())] == ['bars', 'plates', 'both']
+    assert 'Articulado' in [state.itemText(i) for i in range(state.count())]
+    destination.setCurrentIndex(destination.findData('plates'))
+    state.setCurrentIndex(state.findData('fixed'))
+    assert dict(model.plates['P1'].edge_plate_connections)[1] == 'fixed'
+    assert dict(model.plates['P2'].edge_plate_connections)[3] == 'fixed'
+    assert dict(model.plates['P1'].edge_connections)[1] == 'supported'
+
+    destination, state = controls()
+    destination.setCurrentIndex(destination.findData('bars'))
+    state.setCurrentIndex(state.findData('free'))
+    assert dict(model.plates['P1'].edge_connections)[1] == 'free'
+    assert dict(model.plates['P1'].edge_plate_connections)[1] == 'fixed'
+
+    destination, state = controls()
+    destination.setCurrentIndex(destination.findData('both'))
+    assert state.currentIndex() == -1
+    state.setCurrentIndex(state.findData('supported'))
+    assert dict(model.plates['P1'].edge_connections)[1] == 'supported'
+    assert dict(model.plates['P1'].edge_plate_connections)[1] == 'supported'
+    assert dict(model.plates['P2'].edge_plate_connections)[3] == 'supported'
+
+
+def test_plate_connection_selector_shows_neighbor_edges_without_bars(window):
+    model = window.model
+    model.add_plate(((10, 0, 0), (12, 0, 0), (12, 2, 0), (10, 2, 0)))
+    model.add_plate(((12, 0, 0), (14, 0, 0), (14, 2, 0), (12, 2, 0)))
+    panel = window.properties
+    panel.show_for('plate', 'P1', 'Geometria')
+    fields = plate_connection_selectors(window)
+    edge = fields['Aresta da placa']
+    destination = fields['Destino da vinculação da aresta da placa']
+    assert edge.count() == 1
+    assert edge.currentData() == 1
+    assert 'P2' in edge.currentText()
+    assert destination.count() == 1
+    assert destination.currentData() == 'plates'

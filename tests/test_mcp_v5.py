@@ -85,7 +85,8 @@ def test_mcp_controls_individual_plate_edges_and_preserves_other_connections(api
     api.create_member(*plate["vertex_nodes"][:2])
     edge = api.list_plates()["plates"][0]["edges"][0]
     assert edge == {"edge_index": 0, "label": "Aresta 1", "start": (0, 0, 0),
-                    "end": (4, 0, 0), "boundary_members": ["B1"], "state": "fixed", "configurable": True}
+                    "end": (4, 0, 0), "boundary_members": ["B1"], "state": "fixed", "configurable": True,
+                    "neighboring_plates": [], "plate_state": "free"}
     unsupported = api.list_plates()["plates"][0]["edges"][1]
     assert unsupported["state"] == "free" and not unsupported["configurable"]
     notifications = []
@@ -255,3 +256,20 @@ def test_split_member_reuses_existing_node_and_preserves_its_supports(api):
     assert api.model.bars['B1'].end_node == 'N2'
     assert api.model.bars['B2'].start_node == 'N2'
     assert api.model.nodes['N2'].supports[:3] == (True, True, True)
+
+
+def test_mcp_controls_plate_neighbor_interface_independently(api):
+    api.create_plate([[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]])
+    api.create_plate([[2, 0, 0], [4, 0, 0], [4, 2, 0], [2, 2, 0]])
+    payload = api.update_plate_properties(
+        'P1', edge_plate_connections=[{'edge_index': 1, 'state': 'fixed'}],
+    )['plate']
+    assert dict(payload['edge_plate_connections'])[1] == 'fixed'
+    assert dict(payload['edge_connections'])[1] == 'supported'
+    edge = payload['edges'][1]
+    assert edge['plate_state'] == 'fixed'
+    assert edge['state'] == 'free'
+    assert edge['neighboring_plates'] == [{'name': 'P2', 'edge_index': 3}]
+    assert edge['configurable']
+    assert dict(api.model.plates['P2'].edge_plate_connections)[3] == 'fixed'
+    assert api.get_capabilities()['plate_edge_connections']['states']['supported'] == 'Articulado'

@@ -301,6 +301,7 @@ def _draw_model_elements(
 ):
     """Shared analytic geometry and element colors for report figures."""
     from matplotlib.collections import LineCollection
+    from matplotlib.colors import to_rgb, to_rgba
     from matplotlib.patches import Polygon
 
     for index, (line, _values) in enumerate(plates):
@@ -308,9 +309,12 @@ def _draw_model_elements(
             list(getattr(model, "plates", {}).values())[index].color
             if cover_rendering else "#d0d7de"
         )
+        face_color = color_override or plate_color
+        edge_color = tuple(channel * 0.65 for channel in to_rgb(face_color))
         axes.add_patch(Polygon(
-            view.project(line[:-1]), closed=True, facecolor=color_override or plate_color, edgecolor=color_override or "#8c959f",
-            linewidth=0.4, alpha=0.6, zorder=0,
+            view.project(line[:-1]), closed=True,
+            facecolor=to_rgba(face_color, 0.6), edgecolor=edge_color,
+            linewidth=0.5, zorder=0,
         ))
     segments, colors = [], []
     for name, line, _ in polylines:
@@ -660,7 +664,7 @@ def render_executive_model_image(
             owner = getattr(model, "plates", {}).get(name.partition(":")[2])
             color = getattr(owner, "color", "#8c959f")
             add_face(mesh, color)
-            add_edges(mesh, "#6e7781")
+            add_edges(mesh, edge_color(color))
         elif name.startswith("component:"):
             color = STAIR_WOOD_COLOR if name.endswith(":wood") else "#8c959f"
             add_face(mesh, color)

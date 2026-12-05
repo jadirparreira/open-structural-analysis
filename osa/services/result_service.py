@@ -6,6 +6,8 @@ class ResultService:
         self.model = model
 
     def current(self):
+        if getattr(self.model, "_analysis_results_outdated", False):
+            return list(self.model.analysis_results)
         return [result for result in self.model.analysis_results if result.model_revision == self.model.revision]
 
     def active_group(self):

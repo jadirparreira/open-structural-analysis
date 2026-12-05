@@ -147,6 +147,7 @@ class CalculationMemorialDialog(QDialog):
         equation_objects: dict[str, bytes] | None = None,
         max_equation_width: float = 644.0,
         equation_latex: dict[str, str] | None = None,
+        verification_sections: dict[str, str] | None = None,
     ) -> str:
         equation_objects = equation_objects if equation_objects is not None else {}
         equation_latex = equation_latex if equation_latex is not None else {}
@@ -329,8 +330,100 @@ class CalculationMemorialDialog(QDialog):
                 rendered_lines.append(f"{indent}{marker}")
             return "<br/>".join(rendered_lines)
 
+        variable_units = {
+            "E": r"kN/cm^2", "G": r"kN/cm^2",
+            "A_g": r"cm^2", "A_{ef}": r"cm^2", "A_w": r"cm^2",
+            "I_x": r"cm^4", "I_y": r"cm^4", "I_z": r"cm^4", "I_t": r"cm^4", "J": r"cm^4",
+            "C_w": r"cm^6",
+            "W_x": r"cm^3", "W_y": r"cm^3", "Z_x": r"cm^3", "Z_y": r"cm^3",
+            "L_x": r"cm", "L_y": r"cm", "L_z": r"cm", "L_t": r"cm", "L_b": r"cm",
+            "r_x": r"cm", "r_y": r"cm", "r_z": r"cm", "r_0": r"cm", "r_t": r"cm",
+            "b": r"mm", "b_f": r"mm", "t": r"mm", "t_f": r"mm", "t_w": r"mm",
+            "d": r"mm", "b_{ef}": r"mm", "x_0": r"cm", "y_0": r"cm",
+            "f_y": r"kN/cm^2", "f_u": r"kN/cm^2", "sigma_r": r"kN/cm^2",
+            "sigma_{el}": r"kN/cm^2", "tau_{max}": r"kN/cm^2", "tau_{Rd}": r"kN/cm^2",
+            "beta_1": r"cm^{-1}",
+        }
+        for force_symbol in (
+            "N_e", "N_{ey}", "N_{ez}", "N_{et}", "N_{eyz}", "N_{eyt}", "N_{pl}",
+            "N_{c,Rd}", "N_{t,Rd}", "N_{Sd}", "N_{c,Sd}", "N_{t,Sd}", "N_{ex}",
+            "V_{y,Sd}", "V_{z,Sd}", "V_{Rd}", "V_{y,Rd}", "V_{z,Rd}", "V_{p\\ell}",
+            "V_{n}", "V_n", "V_{Sd,res}",
+        ):
+            variable_units[force_symbol] = r"kN"
+        for moment_symbol in (
+            "M_x", "M_y", "M_z", "M_{x,Sd}", "M_{y,Sd}", "M_{z,Sd}", "M_{cr,FLT}",
+            "M_p", "M_r", "M_{cr,FLM}", "M_{cr,FLA}", "M_{n,FLA}", "M_{n,FLM}",
+            "M_{n,FLT}", "M_{Rd,FLA}", "M_{Rd,FLM}", "M_{Rd,FLT}", "M_{y,Rd}", "M_{z,Rd}",
+        ):
+            variable_units[moment_symbol] = r"kN\cdot cm"
+
+        equation_atom = re.compile(
+            r"\\[A-Za-z]+(?:_\{[^}]*\}|_[A-Za-z0-9]+)?"
+            r"|[A-Za-z](?:_\{[^}]*\}|_[A-Za-z0-9]+)?"
+            r"|\d+(?:[.,]\d+)*"
+        )
+        equation_operators = {
+            r"\dfrac", r"\frac", r"\sqrt", r"\min", r"\max",
+            r"\left", r"\right", r"\cdot", r"\times", r"\mathrm",
+            r"\pi", r"\overline", r"\underline", r"\operatorname",
+        }
+
+        def unit_for_symbol(symbol: str) -> str:
+            normalized = symbol.lstrip("\\")
+            unit = variable_units.get(normalized)
+            if unit:
+                return unit
+            prefix = re.match(r"[A-Za-z]+", normalized)
+            base = prefix.group() if prefix else ""
+            if base in {"N", "V"}:
+                return r"kN"
+            if base == "M":
+                return r"kN\cdot cm"
+            if base == "A":
+                return r"cm^2"
+            if base in {"I", "J"}:
+                return r"cm^4"
+            if base in {"W", "Z"}:
+                return r"cm^3"
+            if base == "C" and normalized.startswith("C_w"):
+                return r"cm^6"
+            if base in {"E", "G", "f", "sigma", "tau"}:
+                return r"kN/cm^2"
+            if base == "L":
+                return r"cm"
+            if base in {"b", "d", "h", "t", "r"}:
+                return r"mm"
+            return ""
+
+        def annotate_substitution_units(formula: str, substituted: str) -> str:
+            """Attach units when the formula and substituted scalar terms align."""
+            formula = re.sub(r"\\(?:mathrm|text)\{[^{}]*\}", "", formula)
+            formula_atoms = [
+                match.group() for match in equation_atom.finditer(formula)
+                if match.group() not in equation_operators
+            ]
+            value_matches = list(re.finditer(r"\d+(?:[.,]\d+)*", substituted))
+            if len(formula_atoms) != len(value_matches):
+                return substituted
+
+            replacements = []
+            for atom, match in zip(formula_atoms, value_matches):
+                unit = unit_for_symbol(atom)
+                if not unit:
+                    continue
+                quantity = rf"{match.group()}\,\mathrm{{{unit}}}"
+                if substituted[match.end():].lstrip().startswith("^"):
+                    quantity = rf"\left({quantity}\right)"
+                replacements.append((match.start(), match.end(), quantity))
+
+            for start, end, replacement in reversed(replacements):
+                substituted = substituted[:start] + replacement + substituted[end:]
+            return substituted
+
         def equation_triplet(variable: str, formula: str, substituted: str,
                              result: str, unit: str = "") -> tuple[str, ...]:
+            substituted = annotate_substitution_units(formula, substituted)
             result_with_unit = rf"{result}\,\mathrm{{{unit}}}" if unit else result
             return (rf"{variable} = {formula} = {substituted} = {result_with_unit}",)
 
@@ -517,7 +610,7 @@ class CalculationMemorialDialog(QDialog):
                 if named:
                     rendered.append(
                         f'<p style="margin:0 0 2px;color:#57606a">'
-                        f'{escape(name)} ({escape(reference)})</p>'
+                        f'<strong>{escape(name)}</strong> ({escape(reference)})</p>'
                     )
                 rendered.append(
                     f'<p align="center" style="margin:0 0 {spacing_px}px;padding-left:0;text-indent:0;'
@@ -2460,6 +2553,19 @@ class CalculationMemorialDialog(QDialog):
                     + "".join(f"<li>{escape(note)}</li>" for note in dict.fromkeys(notes))
                     + "</ul></div>"
                 )
+        if verification_sections is not None:
+            verification_sections.update({
+                "slenderness": slenderness_content,
+                "axial_tension": axial_tension_content,
+                "axial_compression": axial_compression_content,
+                "flexion_y": flexion_y_content,
+                "flexion_z": flexion_z_content,
+                "shear_y": shear_y_content,
+                "shear_z": shear_z_content,
+                "flexao_obliqua": flexao_obliqua_content,
+                "flexotracao": flexotracao_content,
+                "flexocompressao": flexocompressao_content,
+            })
         members = ", ".join(memory.get("members", ())) or "—"
         element_rows = [
             ("Nome", memory.get("element_name", "—")),
@@ -2492,6 +2598,31 @@ class CalculationMemorialDialog(QDialog):
             + flexocompressao_content
             + "</div>"
         )
+
+    @staticmethod
+    def render_verification_section(memory: dict, key: str, width: float) -> tuple[str, dict[str, bytes]]:
+        """Reuse one memorial calculation block without rendering unrelated equations."""
+        reduced = dict(memory)
+        keys = (
+            "axial_tension", "axial_compression", "flexion_y", "flexion_z",
+            "shear_y", "shear_z", "flexao_obliqua", "flexotracao", "flexocompressao",
+        )
+        for other in keys:
+            if other != key:
+                reduced[other] = {}
+        summary = dict(reduced.get("verification_summary") or {})
+        if key != "slenderness":
+            summary["slenderness_summary"] = {}
+        reduced["verification_summary"] = summary
+        equations: dict[str, bytes] = {}
+        sections: dict[str, str] = {}
+        CalculationMemorialDialog._render(
+            reduced, equations, max_equation_width=max(180.0, width), verification_sections=sections,
+        )
+        content = sections.get(key, "")
+        # The accordion already supplies the block's title and clause.
+        content = re.sub(r"^\s*<p\b[^>]*>.*?</p>", "", content, count=1, flags=re.DOTALL)
+        return content, equations
 
     def _export_docx(self) -> None:
         """Exporta o memorial em PDF (LaTeX), projeto LaTeX (.tex) ou DOCX editável."""
