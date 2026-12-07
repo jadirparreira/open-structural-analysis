@@ -66,12 +66,39 @@ def test_split_member_creates_equally_spaced_nodes_and_inherits_member_propertie
         ("N1", "N3"), ("N3", "N4"), ("N4", "N2"),
     )
     assert all(model.bars[name].rotation == 35 for name in response.split_member_names)
-    assert model.bars["B1"].releases == (True, False, True, False, True, False) + (False,) * 6
+    assert model.bars["B1"].releases == (True, False) * 6
     assert model.bars["B2"].releases == (False,) * 12
-    assert model.bars["B3"].releases == (False,) * 6 + (True, False, True, False, True, False)
+    assert model.bars["B3"].releases == (False,) * 12
     assert model.bars["B1"].solid_face_offsets == (0.2, 0.0)
     assert model.bars["B2"].solid_face_offsets == (0.0, 0.0)
     assert model.bars["B3"].solid_face_offsets == (0.0, -0.3)
+
+
+@pytest.mark.parametrize("parts", (2, 3))
+def test_split_keeps_each_release_and_flexibility_at_its_original_endpoint(parts):
+    model, _commands = session()
+    model.add_node("N1", 0, 0, 0)
+    model.add_node("N2", 6, 0, 0)
+    model.add_bar("B1", "N1", "N2")
+    releases = (True, False, False, True, True, True, False, True, True, False, False, False)
+    flexibility = (11, 0, 0, 22, 33, 44)
+    model.update_member_releases("B1", releases)
+    model.update_member_rotation_flexibility_percent("B1", flexibility)
+
+    _, names = ModelService(model).split_member("B1", parts)
+
+    for index, name in enumerate(names):
+        bar = model.bars[name]
+        assert bar.releases == tuple(
+            value if (position % 2 == 0 and index == 0)
+            or (position % 2 == 1 and index == parts - 1) else False
+            for position, value in enumerate(releases)
+        )
+        assert bar.rotation_flexibility_percent == tuple(
+            value if (position % 2 == 0 and index == 0)
+            or (position % 2 == 1 and index == parts - 1) else 0
+            for position, value in enumerate(flexibility)
+        )
 
 
 @pytest.mark.parametrize("value", ("1", "0", "-2", "2.0", "duas"))

@@ -1642,13 +1642,15 @@ class StructuralModel:
             releases = source.releases
             rotation_percent = source.rotation_flexibility_percent
             if index > 0:
-                releases = tuple(False for _ in source.releases[:6]) + releases[6:]
+                releases = tuple(False if position % 2 == 0 else value
+                                 for position, value in enumerate(releases))
                 rotation_percent = tuple(
                     0 if position in (0, 2, 4) else value
                     for position, value in enumerate(rotation_percent)
                 )
             if index < len(member_names) - 1:
-                releases = releases[:6] + tuple(False for _ in source.releases[6:])
+                releases = tuple(False if position % 2 == 1 else value
+                                 for position, value in enumerate(releases))
                 rotation_percent = tuple(
                     0 if position in (1, 3, 5) else value
                     for position, value in enumerate(rotation_percent)
