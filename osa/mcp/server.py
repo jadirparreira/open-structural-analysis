@@ -39,14 +39,10 @@ class LocalMcpServer:
         return FastMCP(
             "mcp-opensa",
             instructions=(
-                "Você está conectado ao Open Structural Analysis. "
-                "Consulte o projeto atual antes de fazer alterações. "
-                "A interface possui Geometria, Verificação, Ações, Análise e Detalhamento. Consulte get_capabilities. "
-                "Antes de executar uma operação relacionada a uma sessão, consulte "
-                "get_session_state e abra a sessão correspondente com set_session. "
-                "Mantenha essa sessão aberta durante a sequência de operações para "
-                "que o usuário acompanhe visualmente onde as alterações estão ocorrendo. "
-                "Coordenadas usam m e dimensões de seções usam mm; consulte as unidades de cada ferramenta."
+                "OpenSA MCP. Antes de editar, consulte o estado do projeto. "
+                "Para operações ligadas a uma sessão, consulte get_session_state e abra a sessão correspondente; "
+                "mantenha-a aberta durante as alterações. Coordenadas: m; dimensões de seções: mm. "
+                "Consulte get_capabilities para recursos e unidades."
             ),
             host=self.host,
             port=self.port,
