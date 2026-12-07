@@ -4,6 +4,7 @@ import math
 import shutil
 import threading
 import uuid
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QSettings, QThread, QThreadPool, Signal, Slot
@@ -302,6 +303,7 @@ class MainWindow(QMainWindow):
         info_layout.addWidget(self.verification_model_name)
         self.verification_model_info.hide()
         self.view_stack.currentChanged.connect(self._update_verification_model_info)
+        self.view_stack.currentChanged.connect(self._refresh_deferred_calculator_scene)
         shell_layout.addWidget(self.title_bar)
         shell_layout.addWidget(self.view_stack, 1)
         self.window_frame.body.addWidget(shell)
@@ -775,9 +777,9 @@ class MainWindow(QMainWindow):
         """Run checks using a private snapshot of the current model."""
         if self._verification_is_running():
             return
-        results_are_current = bool(self.model.analysis_results) and all(
-            result.model_revision == self.model.revision
-            for result in self.model.analysis_results
+        results_are_current = bool(self.model.analysis_results) and (
+            (self._verification_calculator_mode and getattr(self.model, "_analysis_results_outdated", False))
+            or all(result.model_revision == self.model.revision for result in self.model.analysis_results)
         )
         if not results_are_current:
             return
@@ -836,6 +838,7 @@ class MainWindow(QMainWindow):
             self.model.verification_results = payload["results"]
         else:
             self.model.verification_results.update(payload["results"])
+        self.model.view_revision += 1
         self.refresh_scene()
         self.scene.refresh_utilization_thermometer()
         self.refresh_selected_property_panel(self.palette.active_group)
@@ -874,6 +877,7 @@ class MainWindow(QMainWindow):
             )
             return
         self.model.analysis_results = list(results)
+        self.model.verification_results.clear()
         self._analysis_outdated = False
         self.model._analysis_results_outdated = False
         self.palette.set_analysis_stale(False)
@@ -891,18 +895,23 @@ class MainWindow(QMainWindow):
         )
         self.model._preserve_analysis_on_touch = True
 
-    def end_calculator_model_edit(self) -> None:
+    def end_calculator_model_edit(self, member_names: tuple[str, ...] = ()) -> None:
         self.model._preserve_analysis_on_touch = False
         revision, properties_revision, had_analysis = getattr(
             self, "_calculator_edit_snapshot", (self.model.revision, self.model.calculation_properties_revision, False),
         )
-        if not had_analysis:
-            return
         changed = (
             revision != self.model.revision
             or properties_revision != self.model.calculation_properties_revision
         )
         if changed:
+            affected = set(member_names)
+            for key in tuple(self.model.verification_results):
+                if key.startswith("bar:") and key[4:] in affected:
+                    del self.model.verification_results[key]
+                elif key.startswith("group:") and affected.intersection(key[6:].split("|")):
+                    del self.model.verification_results[key]
+        if changed and had_analysis:
             self._analysis_outdated = True
             self.model._analysis_results_outdated = True
             self.palette.set_analysis_stale(True)
@@ -978,6 +987,8 @@ class MainWindow(QMainWindow):
         """Keep the verification shell available around each workspace."""
         if mode not in {"model", "calculator", "memorial"}:
             raise ValueError(f"Modo de verificação inválido: {mode}")
+        if self._verification_calculator_mode and mode != "calculator":
+            self._discard_calculator_stale_analysis()
         self._verification_memorial_mode = mode == "memorial"
         self._verification_calculator_mode = mode == "calculator"
         self.verification_mode_palette.set_mode(mode)
@@ -1011,6 +1022,16 @@ class MainWindow(QMainWindow):
             self.refresh_selected_property_panel("Memorial")
         if mode == "memorial":
             self._ensure_structure_report_preview()
+
+    def _discard_calculator_stale_analysis(self) -> None:
+        if not getattr(self.model, "_analysis_results_outdated", False):
+            return
+        self.model.analysis_results.clear()
+        self.model.verification_results.clear()
+        self.model._analysis_results_outdated = False
+        self._analysis_outdated = False
+        self.palette.set_analysis_stale(False)
+        self.refresh_analysis_palette()
 
     def export_structure_report_preview_pdf(self) -> None:
         """Save the currently displayed general report PDF to a user-selected path."""
@@ -8335,7 +8356,13 @@ class MainWindow(QMainWindow):
             self.plate_placement_editor.hide()
             self.member_placement_editor.reset()
             with self._model_access_lock:
+                previous_revision = loaded_model.revision
                 loaded_model.revision = self.model.revision + 1
+                loaded_model.analysis_results = [
+                    replace(result, model_revision=loaded_model.revision)
+                    if result.model_revision == previous_revision else result
+                    for result in loaded_model.analysis_results
+                ]
                 loaded_model.view_revision = self.model.view_revision + 1
                 self.model.__dict__.update(loaded_model.__dict__)
             self._restore_detailing_state()
@@ -8723,6 +8750,10 @@ class MainWindow(QMainWindow):
         self.refresh_analysis_palette()
 
     def refresh_analysis_palette(self) -> None:
+        if not self.model.analysis_results and not getattr(self.model, "_preserve_analysis_on_touch", False):
+            self._analysis_outdated = False
+            self.model._analysis_results_outdated = False
+            self.palette.set_analysis_stale(False)
         names = tuple(result.load_reference for result in ResultService(self.model).active_group())
         self.verification_top_palette.verify_button.setEnabled(bool(names))
         if not names:
@@ -9021,6 +9052,12 @@ class MainWindow(QMainWindow):
         self.scene.update_member_rotation(member_name)
 
     def refresh_member_geometry(self, member_name: str) -> None:
+        defer_scene = (
+            getattr(self.model, "_preserve_analysis_on_touch", False)
+            and self.view_stack.currentWidget() is self.verification_calculator
+        )
+        if defer_scene:
+            self._calculator_scene_dirty = True
         has_selfweight = any(
             action.target == member_name
             and action.kind == "member_distributed_force_selfweight_Z"
@@ -9033,10 +9070,23 @@ class MainWindow(QMainWindow):
                 pass
             else:
                 if self.action_service.update_selfweight_member(member_name, weight):
-                    self.refresh_action_palette()
-                    self.refresh_scene()
+                    if defer_scene:
+                        self._calculator_action_palette_dirty = True
+                    else:
+                        self.refresh_action_palette()
+                        self.refresh_scene()
                     return
-        self.scene.update_member_geometry(member_name)
+        if not defer_scene:
+            self.scene.update_member_geometry(member_name)
+
+    def _refresh_deferred_calculator_scene(self, _index: int) -> None:
+        if (self.view_stack.currentWidget() is self.scene
+                and getattr(self, "_calculator_scene_dirty", False)):
+            self._calculator_scene_dirty = False
+            if getattr(self, "_calculator_action_palette_dirty", False):
+                self._calculator_action_palette_dirty = False
+                self.refresh_action_palette()
+            self.refresh_scene()
 
     def refresh_member_positioning(self, member_name: str) -> None:
         """Refresh a bar after a detailing-only face or section offset edit."""

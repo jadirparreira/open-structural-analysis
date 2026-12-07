@@ -180,7 +180,9 @@ def test_calculation_properties_panel_sizes_to_show_its_fields():
     assert panel._unit_labels["Ct"].isHidden()
     assert all(panel._labels[name].toolTip() for name, *_ in panel._FIELDS)
     assert all(panel._inputs[name].toolTip() for name, *_ in panel._FIELDS)
-    assert "NBR 8800:2024" in panel._labels["Lz"].toolTip()
+    assert panel._labels["Lz"].toolTip() == (
+        "Comprimento destravado associado à flambagem por flexão em torno do eixo transversal z."
+    )
     window.show()
 
     panel.reposition()

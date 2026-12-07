@@ -24,8 +24,14 @@ def test_laminated_catalogs_keep_only_profile_geometry():
         "bf_mm": 59.18,
         "tw_mm": 4.32,
         "tf_mm": 6.6,
-        "commercial_name": "I 3\" × 1ª alma",
+        "commercial_name": "I 3 × 1ª alma",
     }
+    assert [profile["commercial_name"] for profile in families["U Laminado"]] == [
+        "U 3 × 1ª alma", "U 3 × 2ª alma",
+        "U 4 × 1ª alma", "U 4 × 2ª alma", "U 4 × 3ª alma",
+        "U 6 × 1ª alma", "U 6 × 2ª alma", "U 6 × 3ª alma",
+        "U 8 × 1ª alma", "U 8 × 2ª alma", "U 10 × 1ª alma", "U 10 × 2ª alma",
+    ]
     calculated_fields = {"mass_kg_m", "area_cm2", "Ix_cm4", "Iy_cm4", "It_cm4", "Cw_cm6"}
     for family in ("W Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado"):
         assert all(not (calculated_fields & profile.keys()) for profile in families[family])

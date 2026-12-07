@@ -13,20 +13,9 @@ from .common import *
 class CalculationPropertiesPanel(QFrame):
     WIDTH = 300
     _TOOLTIPS: ClassVar[dict[str, str]] = {
-        "Ly": (
-            "Comprimento destravado adotado para flambagem por flexão no eixo local y. "
-            "Na NBR 8800:2024, Ly está associado à flexão em torno do eixo central y (5.3.5.1)."
-        ),
-        "Lz": (
-            "No OSA, comprimento destravado adotado para flambagem por flexão no eixo local z. "
-            "Atenção à nomenclatura: na NBR 8800:2024, Lz identifica o comprimento para "
-            "flambagem por torção (5.3.5.1); no OSA, a torção está no campo Lt."
-        ),
-        "Lt": (
-            "Comprimento destravado adotado pelo OSA para flambagem por torção. "
-            "A NBR 8800:2024 identifica esse comprimento pelo símbolo Lz (5.3.5.1). "
-            "No cálculo automático atual do OSA, Lt é o menor entre Ly e Lz."
-        ),
+        "Ly": "Comprimento destravado associado à flambagem por flexão em torno do eixo transversal y.",
+        "Lz": "Comprimento destravado associado à flambagem por flexão em torno do eixo transversal z.",
+        "Lt": "Comprimento destravado associado à flambagem por torção em torno do eixo longitudinal x.",
         "Lb": (
             "Comprimento sem contenção lateral usado na verificação de flambagem lateral com torção "
             "(FLT) e no cálculo de Cb (NBR 8800:2024, 5.4.2.3). "
@@ -236,7 +225,7 @@ class CalculationPropertiesPanel(QFrame):
                     changed = True
         finally:
             if hasattr(self.window, "end_calculator_model_edit"):
-                self.window.end_calculator_model_edit()
+                self.window.end_calculator_model_edit(self._member_names)
         if not changed:
             return
         self.window.refresh_scene()

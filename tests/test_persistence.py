@@ -306,3 +306,25 @@ def test_round_trip_preserves_action_groups(tmp_path):
     assert restored.action_groups == model.action_groups
     assert restored.selected_action_group == "PP+TESTE"
     assert restored.action_group_aliases == {"PP+AP+AV+4V": "PP+TESTE"}
+
+
+def test_verification_results_round_trip_and_stale_analysis_is_not_restored(tmp_path):
+    model = StructuralModel()
+    model.add_node("N1", 0, 0, 0)
+    model.add_node("N2", 1, 0, 0)
+    model.add_bar("B1", "N1", "N2")
+    model.analysis_results = [AnalysisResult(model.revision, "Combinação 01")]
+    model.verification_results = {"bar:B1": {"status": "checked", "utilization": 0.42,
+                                             "checks": {"axial": {"utilization": 0.42}}}}
+    path = tmp_path / "verificacoes.osa"
+    model.save(path)
+    restored = StructuralModel()
+    restored.load(path)
+    assert restored.verification_results == model.verification_results
+    assert restored.analysis_results[0].model_revision == restored.revision
+
+    model._analysis_results_outdated = True
+    model.save(path)
+    restored.load(path)
+    assert restored.verification_results == {}
+    assert restored.analysis_results[0].model_revision != restored.revision

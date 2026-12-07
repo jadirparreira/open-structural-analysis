@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from dataclasses import replace
 from math import cos, isfinite, radians, sin
 from pathlib import Path
 
@@ -47,11 +48,12 @@ from .calculator_design_demands import CalculatorDesignDemands
 from .calculator_design_parameters import CalculatorComplementaryParameters, CalculatorMaterial
 from .calculator_member_lengths import CalculatorMemberLengths
 from .calculator_section_properties import CalculatorSectionProperties
+from .calculator_selectors import CalculatorSelector
 from .calculator_verifications import CalculatorVerifications
-from .common import SECTION_PROFILE_OPTIONS
+from .common import SECTION_PROFILE_DATA, SECTION_PROFILE_OPTIONS
 from .home import ScrollingNameLabel
 from .palettes import _register_palette_tooltips
-from .selector import SELECTOR_LIST_STYLE, SelectorComboBox
+from .selector import SELECTOR_LIST_STYLE
 from .window_frame import WindowFrame
 
 
@@ -79,6 +81,13 @@ class ProfileSectionPreview(QWidget):
         self.shear_center = None
         self.special_axes_angle = None
         if member is not None:
+            if not member.profile and not member.geometry_dict():
+                profiles = SECTION_PROFILE_OPTIONS.get(member.section, ())
+                data = SECTION_PROFILE_DATA.get(member.section, {}).get(profiles[0], {}) if profiles else {}
+                dimensions = ("b", "t") if member.section == "L Laminado" else ("d", "bf", "tw", "tf")
+                geometry = tuple((key, float(data[f"{key}_mm"])) for key in dimensions if f"{key}_mm" in data)
+                if geometry:
+                    member = replace(member, section_geometry=geometry)
             try:
                 self.shape = section_shape(
                     member.section, member.geometry_dict(), mirror_z=member.section_mirrored,
@@ -406,6 +415,7 @@ class VerificationCalculator(QWidget):
         self.complementary_parameters = CalculatorComplementaryParameters(self.model, panels)
         content_layout.addWidget(self.complementary_parameters)
         self.material_properties = CalculatorMaterial(self.model, panels)
+        self.material_properties.material_changed.connect(self._material_selected)
         content_layout.addWidget(self.material_properties)
         self.design_demands = CalculatorDesignDemands(self.model, panels)
         content_layout.addWidget(self.design_demands)
@@ -451,6 +461,7 @@ class VerificationCalculator(QWidget):
             item.setSizeHint(QSize(1, 32))
             self.member_list.addItem(item)
             row = QWidget()
+            row.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 9, 0)
             row_layout.setSpacing(8)
@@ -714,10 +725,11 @@ class VerificationCalculator(QWidget):
                     window.section_geometry.pop(name, None)
                 else:
                     self.model.update_bar_section(name, family)
+            self._refresh_changed_members(names)
         finally:
             if hasattr(window, "end_calculator_model_edit"):
-                window.end_calculator_model_edit()
-        self._refresh_changed_members(names)
+                window.end_calculator_model_edit(names)
+        self._refresh_edited_element()
 
     def _profile_selected(self, profile: str, geometry: dict) -> None:
         names = self._selected_members()
@@ -732,32 +744,70 @@ class VerificationCalculator(QWidget):
                     window.section_geometry[name] = dict(geometry)
                 else:
                     self.model.update_member_profile(name, profile, geometry)
+            self._refresh_changed_members(names)
         finally:
             if hasattr(window, "end_calculator_model_edit"):
-                window.end_calculator_model_edit()
-        self._refresh_changed_members(names)
+                window.end_calculator_model_edit(names)
+        self._refresh_edited_element()
+
+    def _material_selected(self, material: str) -> None:
+        names = self._selected_members()
+        if not names or material not in self.model.materials:
+            return
+        if all(self.model.bars[name].material == material for name in names):
+            return
+        window = self.window()
+        if hasattr(window, "begin_calculator_model_edit"):
+            window.begin_calculator_model_edit()
+        try:
+            for name in names:
+                self.model.update_bar_material(name, material, self.model.materials[material])
+            self._refresh_changed_members(names)
+        finally:
+            if hasattr(window, "end_calculator_model_edit"):
+                window.end_calculator_model_edit(names)
+        self._refresh_edited_element()
 
     def _refresh_changed_members(self, names: tuple[str, ...]) -> None:
         window = self.window()
         if hasattr(window, "refresh_member_geometry"):
             for name in names:
                 window.refresh_member_geometry(name)
-        self.refresh()
+
+    def _refresh_edited_element(self) -> None:
+        if self._list_sort_mode.startswith("utilization_"):
+            self.refresh()
+            return
+        item = self.member_list.currentItem()
+        if item is None:
+            self.refresh()
+            return
+        row = self.member_list.itemWidget(item)
+        label = row.findChild(QLabel, "calculatorElementUtilization") if row else None
+        if label is not None:
+            label.setText("—")
+            label.setAccessibleName("Taxa de solicitação: —")
+            label.setStyleSheet(
+                "QLabel#calculatorElementUtilization { "
+                f"color: {UNAVAILABLE_UTILIZATION_COLOR}; "
+                "font-weight: 600; background: transparent; }"
+            )
+        self._selection_changed(item)
 
     def _selection_changed(self, item, _previous=None) -> None:
         names = item.data(Qt.ItemDataRole.UserRole + 1) if item else ()
         member = self.model.bars.get(names[0]) if names else None
         self.profile_preview.set_member(member)
         self.section_properties.configure_for(member)
-        self.member_lengths.configure_for(names)
+        memory = self.verifications.configure_for(names)
+        self.member_lengths.configure_for(names, memory)
         self.complementary_parameters.configure_for(names)
         self.material_properties.configure_for(names)
         self.design_demands.configure_for(names)
-        self.verifications.configure_for(names)
 
 
 
-class _CalculatorSelector(SelectorComboBox):
+class _CalculatorSelector(CalculatorSelector):
     """Keep the placeholder interactive for tooltips, without opening a popup."""
 
     def showPopup(self) -> None:

@@ -14,9 +14,9 @@ from .section_panel import SectionPanel
 
 class CalculatorMemberLengths(QFrame):
     _FIELDS: ClassVar[tuple] = (
-        ("Ly", "L<sub>y</sub>", "Comprimento destravado para flexão em torno do eixo local y"),
-        ("Lz", "L<sub>z</sub>", "Comprimento destravado para flexão em torno do eixo local z"),
-        ("Lt", "L<sub>t</sub>", "Comprimento destravado para torção"),
+        ("Ly", "L<sub>y</sub>", "Comprimento destravado associado à flambagem por flexão em torno do eixo transversal y."),
+        ("Lz", "L<sub>z</sub>", "Comprimento destravado associado à flambagem por flexão em torno do eixo transversal z."),
+        ("Lt", "L<sub>t</sub>", "Comprimento destravado associado à flambagem por torção em torno do eixo longitudinal x."),
         ("Lb", "L<sub>b</sub>", "Comprimento sem contenção lateral para flambagem lateral com torção"),
     )
 
@@ -62,11 +62,13 @@ class CalculatorMemberLengths(QFrame):
         layout.addLayout(self.grid)
         self.configure_for(())
 
-    def configure_for(self, member_names) -> None:
+    def configure_for(self, member_names, memory=None) -> None:
         names = tuple(name for name in member_names if name in self.model.bars)
         members = [self.model.bars[name] for name in names]
         geometry = {}
-        if names:
+        if names and memory is not None:
+            geometry = memory.get("geometric_parameters", {})
+        elif names:
             try:
                 geometry = calculation_memory(self.model, names).get("geometric_parameters", {})
             except (KeyError, TypeError, ValueError, ZeroDivisionError):

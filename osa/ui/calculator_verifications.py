@@ -469,8 +469,9 @@ class CalculatorVerifications(QFrame):
         summary = self.model.verification_results.get(element.key) if element else None
         result_token = id(summary)
         summary = summary or {}
-        current = bool(self.model.analysis_results) and all(
-            result.model_revision == self.model.revision for result in self.model.analysis_results
+        current = bool(self.model.analysis_results) and (
+            getattr(self.model, "_analysis_results_outdated", False)
+            or all(result.model_revision == self.model.revision for result in self.model.analysis_results)
         )
         token = (
             self._names, self.model.revision, self.model.calculation_properties_revision,
@@ -478,7 +479,7 @@ class CalculatorVerifications(QFrame):
             tuple(id(result) for result in self.model.analysis_results),
         )
         if token == self._token:
-            return
+            return self._prewarm_memory
         self._prewarm_timer.stop()
         if self._prewarm_cancel is not None:
             self._prewarm_cancel.set()
@@ -521,9 +522,10 @@ class CalculatorVerifications(QFrame):
             )
         self._prewarm_memory = memory
         self._prewarm_order = tuple(sorted(prewarm_priority, key=prewarm_priority.get, reverse=True))
-        self._can_prewarm = supported and current
+        self._can_prewarm = supported and current and bool(checks)
         if self._can_prewarm:
             self._prewarm_timer.start()
+        return memory
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

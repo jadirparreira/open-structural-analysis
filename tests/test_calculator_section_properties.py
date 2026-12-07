@@ -88,3 +88,211 @@ def test_calculator_section_and_profile_selectors_update_the_whole_group():
     assert calculator.member_list.count() == 1
     calculator.deleteLater()
     app.processEvents()
+
+
+def test_profile_changes_reuse_fields_and_catalog_models():
+    from PySide6.QtTest import QSignalSpy
+
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', 'W Laminado')
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    panel = calculator.section_properties
+    profiles = SECTION_PROFILE_OPTIONS['W Laminado']
+    panel.profile_selector.setCurrentText(profiles[0])
+    fields = dict(panel.fields)
+    first_depth = panel.fields['d'].text()
+    resets = QSignalSpy(panel.profile_selector.model().modelReset)
+    removals = QSignalSpy(panel.profile_selector.model().rowsRemoved)
+    for profile in profiles[1:10]:
+        panel.profile_selector.setCurrentText(profile)
+        assert model.bars['B1'].profile == profile
+        assert all(panel.fields[key] is field for key, field in fields.items())
+    assert panel.fields['d'].text() != first_depth
+    assert resets.count() == removals.count() == 0
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_clicking_element_row_updates_section_preview():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    for i in range(3):
+        model.add_node(f'N{i}', i * 3, 0, 0)
+    for i, depth in ((1, 150), (2, 300)):
+        model.add_bar(f'B{i}', f'N{i-1}', f'N{i}')
+        model.update_bar_section(f'B{i}', 'W Laminado')
+        model.update_member_profile(f'B{i}', f'P{i}', {'d': depth, 'bf': 100, 'tw': 5, 'tf': 8})
+    calculator = VerificationCalculator(model)
+    calculator.resize(1000, 800)
+    calculator.show()
+    app.processEvents()
+    first_bounds = calculator.profile_preview.shape.bounds
+    item = calculator.member_list.item(1)
+    row = calculator.member_list.itemWidget(item)
+    QTest.mouseClick(calculator.member_list.viewport(), Qt.MouseButton.LeftButton,
+                     pos=calculator.member_list.visualItemRect(item).center())
+    app.processEvents()
+    assert row.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert calculator.member_list.currentItem() is item
+    assert calculator.profile_preview.shape.bounds != first_bounds
+    assert calculator.section_properties.fields['d'].text() == '300'
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_unselected_profile_shows_example_without_assigning_properties():
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', 'W Laminado')
+    original = model.bars['B1']
+    revision = model.revision
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    assert calculator.profile_preview.shape is not None
+    assert calculator.section_properties.profile_selector.currentIndex() == -1
+    assert calculator.section_properties.fields['d'].text() == '—'
+    assert model.bars['B1'] == original and model.revision == revision
+    calculator.section_properties.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS['W Laminado'][1])
+    assert model.bars['B1'].profile == SECTION_PROFILE_OPTIONS['W Laminado'][1]
+    assert calculator.section_properties.fields['d'].text() != '—'
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_i_section_keeps_dimensions_visible_before_profile_selection():
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', 'I Laminado')
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    panel = calculator.section_properties
+    assert panel.profile_selector.currentIndex() == -1
+    assert all(panel.fields[key].text() == '—' for key in ('d', 'bf', 'tw', 'tf', 'd_prime', 'r'))
+    assert not model.bars['B1'].profile and not model.bars['B1'].geometry_dict()
+    panel.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS['I Laminado'][0])
+    assert all(panel.fields[key].text() != '—' for key in ('d', 'bf', 'tw', 'tf'))
+    assert panel.fields['r'].text() == '6,6'
+    assert panel.fields['d_prime'].text() == '49,8'
+    assert 'estimada' in panel.labels['d_prime'].toolTip()
+    assert 'sem valor informado' in panel.labels['r'].toolTip()
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_l_section_selection_does_not_warn_before_profile_is_selected(caplog):
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.sections['Aço'] = ['W Laminado', 'L Laminado']
+    model.material_types['Aço de teste'] = 'Aço'
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_material('B1', 'Aço de teste', model.bars['B1'].material_values)
+    model.update_bar_section('B1', 'W Laminado')
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    caplog.clear()
+    calculator.section_properties.section_selector.setCurrentText('L Laminado')
+    assert not model.bars['B1'].geometry_dict()
+    assert 'Geometria L inválida' not in caplog.text
+    calculator.section_properties.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS['L Laminado'][0])
+    assert calculator.section_properties.fields['area'].text() != '—'
+    assert 'Geometria L inválida' not in caplog.text
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_invalid_l_geometry_still_emits_warning(caplog):
+    from osa.memorial_data import member_section_properties
+
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', 'L Laminado')
+    member = model.update_member_profile('B1', 'inválido', {'b': 5, 't': 10})
+    assert member_section_properties(member) == {}
+    assert 'Geometria L inválida' in caplog.text
+
+
+def test_u_section_keeps_dimensions_visible_before_profile_selection():
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', 'U Laminado')
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    panel = calculator.section_properties
+    dimensions = ('d', 'bf', 'tw', 'tf', 'r', 'h')
+    assert panel.profile_selector.currentIndex() == -1
+    assert all(panel.fields[key].text() == '—' for key in dimensions)
+    assert not model.bars['B1'].profile and not model.bars['B1'].geometry_dict()
+    fields = dict(panel.fields)
+    panel.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS['U Laminado'][0])
+    assert all(panel.fields[key].text() != '—' for key in dimensions)
+    assert all(panel.fields[key] is field for key, field in fields.items())
+    calculator.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize(('family', 'dimensions'), [
+    ('L Laminado', ('b', 't')),
+    ('T Laminado', ('d', 'bf', 'tw', 'tf')),
+])
+def test_l_and_t_dimensions_remain_visible_without_profile(family, dimensions):
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+    from osa.ui.verification_calculator import VerificationCalculator
+
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 3, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', family)
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    panel = calculator.section_properties
+    assert panel.profile_selector.currentIndex() == -1
+    assert all(panel.fields[key].text() == '—' for key in dimensions)
+    assert 'Cw' not in panel.fields
+    assert not model.bars['B1'].profile and not model.bars['B1'].geometry_dict()
+    fields = dict(panel.fields)
+    panel.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS[family][0])
+    assert all(panel.fields[key].text() != '—' for key in dimensions)
+    assert 'Cw' not in panel.fields
+    assert all(panel.fields[key] is field for key, field in fields.items())
+    calculator.deleteLater()
+    app.processEvents()

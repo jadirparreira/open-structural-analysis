@@ -1,11 +1,13 @@
 """Complementary design parameters and steel material display blocks."""
 
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
-from osa.verification.elements import verification_elements
+from osa.verification.cb_display import calculator_cb
 
-from .calculation_properties_panel import CalculationPropertiesPanel
+from .calculator_cb_dialog import CalculatorCbDialog
 from .calculator_section_properties import CalculatorSectionProperties
+from .calculator_selectors import CalculatorSelector
 from .palettes import PaletteTooltip
 from .section_panel import SectionPanel
 
@@ -66,29 +68,45 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
     def __init__(self, model, parent=None):
         super().__init__(model, "Parâmetros complementares", parent)
         self._add_field("Cb", "C<sub>b</sub>", "Fator de modificação para flambagem lateral com torção", "", 0)
+        self.cb_button = QToolButton(self)
+        self.cb_button.setText("ⓘ")
+        self.cb_button.setAccessibleName("Mostrar cálculo de Cb")
+        self.cb_button.setToolTip("Mostrar cálculo de Cb")
+        self.cb_button.setStyleSheet("QToolButton { border: 0; color: #57606a; padding: 3px 8px; }")
+        self.boxes["Cb"].layout().addWidget(self.cb_button)
+        self.cb_button.clicked.connect(self._show_cb)
         self.configure_for(())
 
     def configure_for(self, member_names):
         names = tuple(name for name in member_names if name in self.model.bars)
-        members = [self.model.bars[name] for name in names]
-        value = "—"
-        if members and all(member.section in CalculationPropertiesPanel._CB_SECTIONS for member in members):
-            overrides = [dict(member.calculation_property_overrides).get("Cb") for member in members]
-            if any(override is not None for override in overrides):
-                value = self._uniform(overrides)
-            else:
-                element = next((element for element in verification_elements(self.model)
-                                if set(element.member_names) == set(names)), None)
-                result = self.model.verification_results.get(element.key, {}) if element else {}
-                parameters = ((result.get("checks") or {}).get("flexion_y") or {}).get("parameters") or {}
-                value = CalculatorSectionProperties._format(parameters.get("Cb", 1.0))
-        self.fields["Cb"].setText(value)
+        self._cb_data = calculator_cb(self.model, names)
+        self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))
+        self.cb_button.setEnabled(bool(names))
+
+    def _show_cb(self):
+        window = self.window()
+        dialog = CalculatorCbDialog(self._cb_data, window)
+        dialog.move(window.geometry().center() - dialog.rect().center())
+        dialog.exec()
 
 
 class CalculatorMaterial(_PropertiesBlock):
+    material_changed = Signal(str)
+
     def __init__(self, model, parent=None):
         super().__init__(model, "Material", parent)
         self._add_field("material", "Aço", "Aço atribuído ao elemento selecionado", "", 0, 2)
+        box = self.boxes["material"]
+        row = box.parentWidget().layout()
+        self.material_selector = CalculatorSelector(self)
+        self.material_selector.setAccessibleName("Aço")
+        self.material_selector.setStyleSheet(
+            "QComboBox::drop-down { width: 0; border: 0; }"
+            "QComboBox::down-arrow { image: none; }"
+        )
+        row.replaceWidget(box, self.material_selector)
+        box.hide()
+        self.material_selector.currentTextChanged.connect(self.material_changed.emit)
         self._add_field("fy", "f<sub>y</sub>", "Resistência ao escoamento do aço", "MPa", 2)
         self._add_field("fu", "f<sub>u</sub>", "Resistência à ruptura do aço", "MPa", 3)
         self.configure_for(())
@@ -97,8 +115,15 @@ class CalculatorMaterial(_PropertiesBlock):
         members = [self.model.bars[name] for name in member_names if name in self.model.bars]
         materials = [member.material for member in members]
         self.fields["material"].setText(
-            (materials[0] if all(name == materials[0] for name in materials) else "Variado") if materials else "—"
+            (materials[0] if all(name == materials[0] for name in materials) else "Variado")
+            if materials else "—"
         )
+        with QSignalBlocker(self.material_selector):
+            self.material_selector.clear()
+            self.material_selector.addItems(sorted(name for name in self.model.materials if self.model.material_types.get(name) == "Aço"))
+            selected = materials[0] if materials and all(name == materials[0] for name in materials) else ""
+            self.material_selector.setCurrentIndex(self.material_selector.findText(selected))
+            self.material_selector.setEnabled(bool(members))
         for name, index in (("fy", 4), ("fu", 5)):
             values = [self.model.materials.get(member.material, ()) for member in members]
             strengths = [float(value[index]) / 1000.0 if len(value) > index else None for value in values]

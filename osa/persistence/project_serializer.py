@@ -114,6 +114,12 @@ class ProjectSerializer:
             "load_combinations": [asdict(item) for item in model.load_combinations.values()],
             "combination_groups_initialized": sorted(model.combination_groups_initialized),
             "results": [asdict(item) for item in model.analysis_results],
+            "results_model_revision": model.revision if model.analysis_results else None,
+            "results_outdated": bool(getattr(model, "_analysis_results_outdated", False)),
+            "verification_results": (
+                copy.deepcopy(model.verification_results)
+                if not getattr(model, "_analysis_results_outdated", False) else {}
+            ),
             "scene_views": [
                 {
                     "name": name,
@@ -544,6 +550,13 @@ class ProjectSerializer:
         model.load_combinations = candidate.load_combinations
         model.combination_groups_initialized = candidate.combination_groups_initialized
         model.analysis_results = candidate.analysis_results
+        stored_verifications = data.get("verification_results", {})
+        model.verification_results = (
+            copy.deepcopy(stored_verifications)
+            if isinstance(stored_verifications, dict) and data.get("analysis_axes") == ANALYSIS_AXES
+            and not migrated_concrete else {}
+        )
+        model._analysis_results_outdated = False
         model.scene_views = candidate.scene_views
         model.scene_view_hidden_rigid_bars = candidate.scene_view_hidden_rigid_bars
         model.scene_view_hidden_plates = candidate.scene_view_hidden_plates
@@ -557,3 +570,12 @@ class ProjectSerializer:
             copy.deepcopy(detailing_data) if isinstance(detailing_data, dict) else {}
         )
         model.revision += 1
+        saved_revision = data.get("results_model_revision")
+        if data.get("results_outdated", False):
+            model.analysis_results = [replace(result, model_revision=-1) for result in model.analysis_results]
+        elif saved_revision is not None:
+            model.analysis_results = [
+                replace(result, model_revision=model.revision)
+                if result.model_revision == saved_revision else result
+                for result in model.analysis_results
+            ]

@@ -119,6 +119,9 @@ def _l_properties(member) -> dict[str, float]:
 
 
 def _safe_l_properties(member) -> dict[str, float]:
+    # A section family may be selected before a profile supplies dimensions.
+    if not member.geometry_dict():
+        return {}
     try:
         return _l_properties(member)
     except (KeyError, TypeError, ValueError, ArithmeticError):

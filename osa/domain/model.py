@@ -905,7 +905,8 @@ class StructuralModel:
                 self.plates[name] = replace(plate, supports=supports)
         if not getattr(self, "_preserve_analysis_on_touch", False):
             self.analysis_results.clear()
-        self.verification_results.clear()
+            self._analysis_results_outdated = False
+            self.verification_results.clear()
         self._restraint_lengths_cache = None
         self.verification_element_names = {
             name: value for name, value in self.verification_element_names.items() if name in self.bars
@@ -2543,13 +2544,14 @@ class StructuralModel:
         self.bars[name] = replace(self.bars[name], calculation_property_overrides=ordered)
         self.calculation_properties_revision += 1
         self._restraint_lengths_cache = None
-        group = self.verification_group_for(name)
-        affected_names = set(group["members"]) if group else {name}
-        for key in tuple(self.verification_results):
-            if key == f"bar:{name}":
-                del self.verification_results[key]
-            elif key.startswith("group:") and affected_names.intersection(key[6:].split("|")):
-                del self.verification_results[key]
+        if not getattr(self, "_preserve_analysis_on_touch", False):
+            group = self.verification_group_for(name)
+            affected_names = set(group["members"]) if group else {name}
+            for key in tuple(self.verification_results):
+                if key == f"bar:{name}":
+                    del self.verification_results[key]
+                elif key.startswith("group:") and affected_names.intersection(key[6:].split("|")):
+                    del self.verification_results[key]
         self.view_revision += 1
         return self.bars[name]
 

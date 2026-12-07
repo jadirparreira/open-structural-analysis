@@ -55,8 +55,10 @@ def restraint_lengths(model, element, results, properties, cb=1.0) -> RestraintL
         lengths = dict(automatic.lengths_m)
         modes = dict(automatic.modes)
         notes = list(automatic.notes)
+        overrides = {}
         for name in ("Ly", "Lz", "Lt", "Lb"):
             override = calculation_property(model, element, name, None)
+            overrides[name] = override
             if override is None:
                 continue
             lengths[name] = override
@@ -65,6 +67,10 @@ def restraint_lengths(model, element, results, properties, cb=1.0) -> RestraintL
                 "manual_override": True,
             }
             notes.append(f"{name} definido manualmente pelo usuário: {override:g} m.")
+        if overrides["Ly"] is not None and overrides["Lb"] is None:
+            lengths["Lb"] = lengths["Ly"]
+            modes["Lb"] = {**modes["Ly"], "source_mode": "Ly", "inherited_override": True}
+            notes.append("Lb acompanha o valor manual de Ly; a localização do trecho não foi definida.")
         cache["lengths"][key] = RestraintLengths(
             lengths, modes, automatic.issues, tuple(notes),
         )
@@ -298,12 +304,12 @@ class MemberChainRestraints:
             self._connected_collinear_chain(element, basis, origin)
         )
 
-        # Use the instructed OSA convention for this routine: a transverse
-        # bar aligned with local Y splits Ly, and one aligned with local Z
-        # splits Lz. Each bar affects only the matching directional length.
+        # A flexural mode about one transverse axis deflects in the other
+        # transverse direction: Ly corresponds to local-z translation and
+        # Lz to local-y translation.
         mode_specs = {
-            "Ly": (local_y, 0, 1),
-            "Lz": (local_z, 0, 2),
+            "Ly": (local_z, 0, 2),
+            "Lz": (local_y, 0, 1),
         }
         restraints: dict[str, dict[str, dict]] = {"Ly": {}, "Lz": {}}
         for mode, (direction, support_offset, _connection_dof) in mode_specs.items():
@@ -346,7 +352,7 @@ class MemberChainRestraints:
             for mode in ("Ly", "Lz")
         }
 
-        # Lb follows the same directional restraint intervals as Ly. Lt is
+        # Lb follows the Ly interval as the current OSA convention. Lt is
         # conservatively governed by the shorter of the Ly and Lz intervals.
         modes["Lb"] = {**modes["Ly"], "source_mode": "Ly"}
         torsional_source = min(
@@ -358,7 +364,7 @@ class MemberChainRestraints:
             "Comprimentos calculados percorrendo barras colineares conectadas, mesmo fora do grupo de verificação.",
             f"Barra conectada conta como travamento direcional quando atende ao ângulo mínimo de {self._min_brace_angle_degrees:g}°; o nó não divide os outros comprimentos.",
             "A regra é geométrica e simplificada: não verifica rigidez ou resistência da barra de travamento, ligações, ancoragens nem a contenção da mesa comprimida.",
-            "Lb usa o mesmo comprimento destravado calculado para Ly.",
+            "Lb usa provisoriamente o intervalo de contenção na direção local z, associado a Ly.",
             "Lt é o menor entre Ly e Lz, governado pelo modo mais curto.",
         )
         return RestraintLengths(
@@ -423,7 +429,7 @@ class LargerSectionRestraints:
         required_area = max(target_areas) * self._AREA_RATIO
 
         local_y, local_z = (np.asarray(vector, dtype=float) for vector in basis[1:3])
-        directions = {"Ly": local_y, "Lz": local_z}
+        directions = {"Ly": local_z, "Lz": local_y}
         restraints = {
             mode: {
                 point["node"]: {
@@ -479,7 +485,7 @@ class LargerSectionRestraints:
         notes = (
             "Uma barra conectada que qualifique geometricamente para um eixo também promove travamento no eixo transversal quando sua área bruta é pelo menos 20% maior que a maior área das barras verificadas.",
             "A comparação usa área bruta da seção e não comprova rigidez, resistência, ligação ou ancoragem da contenção.",
-            "Lb usa o mesmo comprimento destravado calculado para Ly.",
+            "Lb usa provisoriamente o intervalo de contenção na direção local z, associado a Ly.",
             "Lt é o menor entre Ly e Lz.",
         )
         return RestraintLengths(

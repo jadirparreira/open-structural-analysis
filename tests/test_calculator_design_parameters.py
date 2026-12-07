@@ -54,14 +54,14 @@ def test_complementary_and_material_values_follow_results_overrides_and_groups()
     material = CalculatorMaterial(model)
     names = ('S1', 'S2')
     cb.configure_for(names)
-    assert cb.fields['Cb'].text() == '1'
+    assert cb.fields['Cb'].text() == '—'
     model.verification_results['group:S1|S2'] = {'checks': {'flexion_y': {'parameters': {'Cb': 2.25}}}}
     cb.configure_for(names)
-    assert cb.fields['Cb'].text() == '2,25'
+    assert cb.fields['Cb'].text() == '—'
     for name in names:
         model.update_bar_calculation_property(name, 'Cb', 1.5)
     cb.configure_for(names)
-    assert cb.fields['Cb'].text() == '1,5'
+    assert cb.fields['Cb'].text() == '—'
     model.update_bar_material('S2', 'Aço B', model.materials['Aço B'])
     material.configure_for(names)
     assert all(field.text() == 'Variado' for field in material.fields.values())
@@ -72,4 +72,56 @@ def test_complementary_and_material_values_follow_results_overrides_and_groups()
         panel.configure_for(())
         assert all(field.text() == '—' for field in panel.fields.values())
         panel.deleteLater()
+    app.processEvents()
+
+
+def test_material_switch_updates_strengths_and_all_group_members_immediately():
+    app = QApplication.instance() or QApplication([])
+    model = _model()
+    calculator = VerificationCalculator(model)
+    calculator.refresh()
+    fields = dict(calculator.section_properties.fields)
+    material = calculator.material_properties
+    for name, fy, fu in (('Aço B', '345', '450'), ('Aço A', '250', '400')):
+        material.material_selector.setCurrentText(name)
+        assert all(model.bars[member].material == name for member in ('S1', 'S2'))
+        assert material.fields['fy'].text() == fy
+        assert material.fields['fu'].text() == fu
+        assert all(calculator.section_properties.fields[key] is field for key, field in fields.items())
+    calculator.deleteLater()
+    app.processEvents()
+
+
+def test_mouse_wheel_scrolls_calculator_without_changing_selectors():
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    from osa.ui.common import SECTION_PROFILE_OPTIONS
+
+    app = QApplication.instance() or QApplication([])
+    model = _model()
+    model.sections['Aço'] = ['W Laminado', 'L Laminado']
+    calculator = VerificationCalculator(model)
+    calculator.resize(900, 350)
+    calculator.show()
+    app.processEvents()
+    section = calculator.section_properties
+    section.profile_selector.setCurrentText(SECTION_PROFILE_OPTIONS['W Laminado'][0])
+    app.processEvents()
+    selectors = (section.section_selector, section.profile_selector, calculator.material_properties.material_selector)
+    scrollbar = calculator.content_scroll.verticalScrollBar()
+    assert scrollbar.maximum() > 0
+    for selector in selectors:
+        scrollbar.setValue(0)
+        selector.setFocus()
+        before = selector.currentText()
+        revision = model.revision
+        pos = QPointF(selector.rect().center())
+        event = QWheelEvent(pos, QPointF(selector.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, -120),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(selector, event)
+        assert selector.currentText() == before
+        assert model.revision == revision
+        assert scrollbar.value() > 0
+    calculator.deleteLater()
     app.processEvents()

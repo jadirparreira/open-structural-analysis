@@ -9,11 +9,10 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePol
 from osa.memorial_data import member_section_properties
 from osa.sections import calculate_section_properties
 
+from .calculator_selectors import CalculatorProfileSelector, CalculatorSelector
 from .common import SECTION_PROFILE_DATA, SECTION_PROFILE_OPTIONS
 from .palettes import PaletteTooltip
-from .profile_selector import ProfileComboBox
 from .section_panel import SectionPanel
-from .selector import SelectorComboBox
 
 
 class CalculatorSectionProperties(QFrame):
@@ -69,11 +68,11 @@ class CalculatorSectionProperties(QFrame):
         selectors.setVerticalSpacing(4)
         selectors.setColumnStretch(0, 1)
         selectors.setColumnStretch(1, 1)
-        self.section_selector = SelectorComboBox(self)
+        self.section_selector = CalculatorSelector(self)
         self.section_selector.setPlaceholderText("Indefinido")
         self.section_selector.setAccessibleName("Seção")
         self.section_selector.currentTextChanged.connect(self._section_selected)
-        self.profile_selector = ProfileComboBox(self)
+        self.profile_selector = CalculatorProfileSelector(self)
         self.profile_selector.setPlaceholderText("Indefinido")
         self.profile_selector.setAccessibleName("Perfil")
         self.profile_selector.setMinimumWidth(0)
@@ -99,6 +98,9 @@ class CalculatorSectionProperties(QFrame):
         self.labels = {}
         self.boxes = {}
         self._signature = None
+        self._field_layout = None
+        self._sections = None
+        self._profiles = None
         self.configure_for(None)
 
     def configure_for(self, member) -> None:
@@ -134,14 +136,38 @@ class CalculatorSectionProperties(QFrame):
         family = member.section if member else ""
         if family in {"W Laminado", "HP Laminado"} and all(key in values for key in ("d", "tf", "r")):
             values["d_prime"] = values["d"] - 2 * (values["tf"] + values["r"])
+        elif family == "I Laminado":
+            dimensions = dimensions[:4] + (
+                ("d_prime", "d′", "mm", "Altura da alma estimada para a verificação de cisalhamento: d − 2tf − 2r"),
+                ("r", "r", "mm", "Raio interno adotado no cálculo; sem valor informado, usa-se tf"),
+            )
+            if "d" in values and "tf" in values:
+                radius = stored.get("r1", stored.get("r1_mm", values["tf"]))
+                values["r"] = float(radius)
+                values["d_prime"] = values["d"] - 2 * (values["tf"] + values["r"])
         elif family and family not in {"W Laminado", "HP Laminado"}:
-            dimensions = tuple(field for field in dimensions if field[0] in values)
+            expected = {
+                "U Laminado": {"d", "bf", "tw", "tf", "r", "h"},
+                "L Laminado": {"b", "t"},
+                "T Laminado": {"d", "bf", "tw", "tf"},
+            }.get(family, set())
+            dimensions = tuple(field for field in dimensions if field[0] in values or field[0] in expected)
             for key, symbol, description in (
                 ("b", "b", "Largura da seção"), ("h", "h", "Altura da seção"),
                 ("t", "t", "Espessura da seção"), ("D", "D", "Diâmetro externo da seção"),
             ):
-                if key in values:
+                if key in values or key in expected:
                     dimensions += ((key, symbol, "mm", description),)
+        properties = tuple(
+            field for field in self._PROPERTIES
+            if field[0] != "Cw" or family not in {"L Laminado", "T Laminado"}
+        )
+        fields = (*dimensions, *properties)
+        if fields == self._field_layout:
+            for key, field in self.fields.items():
+                field.setText(self._format(values.get(key)))
+            return
+        self._field_layout = fields
         self._tooltip.dismiss()
         while self.grid.count():
             item = self.grid.takeAt(0)
@@ -149,7 +175,7 @@ class CalculatorSectionProperties(QFrame):
         self.fields.clear()
         self.labels.clear()
         self.boxes.clear()
-        for index, (key, symbol, unit, description) in enumerate((*dimensions, *self._PROPERTIES)):
+        for index, (key, symbol, unit, description) in enumerate(fields):
             field = QWidget(self)
             field_layout = QHBoxLayout(field)
             field_layout.setContentsMargins(0, 0, 0, 0)
@@ -179,23 +205,29 @@ class CalculatorSectionProperties(QFrame):
         if family and family not in sections:
             sections.append(family)
         with QSignalBlocker(self.section_selector):
-            self.section_selector.clear()
-            self.section_selector.addItems(sections)
+            if sections != self._sections:
+                self.section_selector.clear()
+                self.section_selector.addItems(sections)
+                self._sections = sections
             self.section_selector.setCurrentIndex(self.section_selector.findText(family) if family else -1)
             self.section_selector.setEnabled(member is not None and bool(sections))
         self._populate_profiles(family, member.profile if member else "")
 
     def _populate_profiles(self, family: str, profile: str = "") -> None:
+        profiles = tuple(SECTION_PROFILE_OPTIONS.get(family, ()))
+        if profile and profile not in profiles:
+            profiles += (profile,)
+        signature = (family, profiles)
         with QSignalBlocker(self.profile_selector):
-            self.profile_selector.clear()
-            self.profile_selector.addItems(SECTION_PROFILE_OPTIONS.get(family, ()))
-            for index in range(self.profile_selector.count()):
-                data = SECTION_PROFILE_DATA.get(family, {}).get(self.profile_selector.itemText(index), {})
-                secondary = data.get("inch_name") or data.get("commercial_name")
-                if secondary:
-                    self.profile_selector.setItemData(index, secondary, Qt.ItemDataRole.UserRole + 1)
-            if profile and self.profile_selector.findText(profile) < 0:
-                self.profile_selector.addItem(profile)
+            if signature != self._profiles:
+                self.profile_selector.clear()
+                self.profile_selector.addItems(profiles)
+                for index, name in enumerate(profiles):
+                    data = SECTION_PROFILE_DATA.get(family, {}).get(name, {})
+                    secondary = data.get("inch_name") or data.get("commercial_name")
+                    if secondary:
+                        self.profile_selector.setItemData(index, secondary, Qt.ItemDataRole.UserRole + 1)
+                self._profiles = signature
             self.profile_selector.setCurrentIndex(self.profile_selector.findText(profile) if profile else -1)
             self.profile_selector.setEnabled(self._member is not None and self.profile_selector.count() > 0)
 
