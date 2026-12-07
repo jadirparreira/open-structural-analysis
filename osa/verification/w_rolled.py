@@ -9,8 +9,6 @@ from osa.verification.calculation_properties import calculation_property
 from osa.verification.restraints import restraint_lengths
 
 GAMMA_A1 = 1.10
-GAMMA_A2 = 1.35
-CT_INITIAL = 1.0
 MIN_SIGNIFICANT_TENSION_KN = 0.001
 MIN_SIGNIFICANT_COMPRESSION_KN = 0.001
 MIN_SIGNIFICANT_BENDING_KN_M = 0.001
@@ -35,7 +33,7 @@ def _gross_area_cm2(member) -> float:
 
 
 def verify_w_tension(element, model, results) -> dict:
-    """Check gross-section yielding and effective-net-section rupture only."""
+    """Check axial tension using gross-section yielding resistance."""
     members = [model.bars[name] for name in element.member_names if name in model.bars]
     if not members or len(members) != len(element.member_names):
         return {"status": "not_checked", "detail": "barra não encontrada no modelo"}
@@ -51,24 +49,17 @@ def verify_w_tension(element, model, results) -> dict:
     ):
         return {"status": "not_checked", "detail": "resultados de análise indisponíveis"}
     material_values = model.materials.get(members[0].material, ())
-    if len(material_values) < 6:
+    if len(material_values) < 5:
         return {"status": "not_checked", "detail": "resistências do material não definidas"}
-    fy_kn_m2, fu_kn_m2 = float(material_values[4]), float(material_values[5])
-    if fy_kn_m2 <= 0.0 or fu_kn_m2 <= 0.0:
-        return {"status": "not_checked", "detail": "resistências do material inválidas"}
+    fy_kn_m2 = float(material_values[4])
+    if fy_kn_m2 <= 0.0:
+        return {"status": "not_checked", "detail": "resistência ao escoamento do material inválida"}
 
     try:
         ag_cm2 = _gross_area_cm2(members[0])
-        # O modelo não contém furos ou recortes da ligação: An = Ag nesta etapa.
-        an_cm2 = ag_cm2
-        ct = calculation_property(model, element, "Ct", CT_INITIAL)
-        ae_cm2 = ct * an_cm2
         # Model strengths are stored in kN/m²; divide by 10 000 for kN/cm².
         fy_kn_cm2 = fy_kn_m2 / 10_000.0
-        fu_kn_cm2 = fu_kn_m2 / 10_000.0
-        nt_rd1_kn = ag_cm2 * fy_kn_cm2 / GAMMA_A1
-        nt_rd2_kn = ae_cm2 * fu_kn_cm2 / GAMMA_A2
-        nt_rd_kn = min(nt_rd1_kn, nt_rd2_kn)
+        nt_rd_kn = ag_cm2 * fy_kn_cm2 / GAMMA_A1
     except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
         return {"status": "not_checked", "detail": str(error) or "geometria inválida"}
 
@@ -101,7 +92,6 @@ def verify_w_tension(element, model, results) -> dict:
         if critical is None or utilization > critical["utilization"]:
             critical = item
 
-    controlling = "Escoamento da seção bruta" if nt_rd1_kn <= nt_rd2_kn else "Ruptura da seção líquida efetiva"
     return {
         "status": "checked" if critical else "not_applicable",
         "detail": "" if critical else "nenhuma combinação apresentou tração axial",
@@ -111,12 +101,9 @@ def verify_w_tension(element, model, results) -> dict:
         "critical_member": critical["member"] if critical else None,
         "applied_kn": critical["applied_kn"] if critical else None,
         "parameters": {
-            "Ag_cm2": ag_cm2, "An_cm2": an_cm2, "Ae_cm2": ae_cm2,
-            "Ct": ct, "fy_kn_m2": fy_kn_m2, "fu_kn_m2": fu_kn_m2,
-            "fy_kn_cm2": fy_kn_cm2, "fu_kn_cm2": fu_kn_cm2,
-            "gamma_a1": GAMMA_A1, "gamma_a2": GAMMA_A2,
-            "Nt_Rd1_kn": nt_rd1_kn, "Nt_Rd2_kn": nt_rd2_kn,
-            "Nt_Rd_kn": nt_rd_kn, "governing": controlling,
+            "Ag_cm2": ag_cm2, "fy_kn_m2": fy_kn_m2,
+            "fy_kn_cm2": fy_kn_cm2, "gamma_a1": GAMMA_A1,
+            "Nt_Rd_kn": nt_rd_kn,
         },
         "combinations": combinations,
     }

@@ -8424,6 +8424,7 @@ class MainWindow(QMainWindow):
             report = self._project_loading_report
             path = self._project_loading_path
             self.properties.update_delete_button_state()
+            self.palette.show_group("Geometria")
             self.show_editor()
             self._finish_project_loading()
             if report and path is not None:

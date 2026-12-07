@@ -963,6 +963,13 @@ class PropertyPanel(QFrame):
             )
             with QSignalBlocker(self.verification_name_input):
                 self.verification_name_input.setText(custom_name)
+            show_name = is_group or len(names) == 1
+            self._verification_name_row.setVisible(show_name)
+            if show_name:
+                self.verification_name_input.setReadOnly(False)
+                self.verification_name_input.setAccessibleName(
+                    "Nome do grupo de barras" if is_group else "Nome da barra"
+                )
             self.name.setVisible(True)
             implemented = self._has_verification_routine(names)
             element_result = self._verification_result_for(names) if implemented else None

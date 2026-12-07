@@ -9,7 +9,6 @@ from osa.verification.calculation_properties import calculation_property
 from osa.verification.restraints import restraint_lengths
 
 GAMMA_A1 = 1.10
-GAMMA_A2 = 1.35
 EPS = 1e-9
 MIN_SIGNIFICANT_TENSION_KN = 0.001
 MIN_SIGNIFICANT_COMPRESSION_KN = 0.001
@@ -258,18 +257,11 @@ def _finish(check_name, capacity, results, members, field, demand_scale=1.0):
 
 def verify_l_tension(element, model, results):
     try:
-        members, geom, _, _, fy, fu = _base(element, model, results)
-        n1 = geom["Ag_cm2"] * fy / GAMMA_A1
-        ct = calculation_property(model, element, "Ct", 1.0)
-        ae = geom["Ag_cm2"] * ct
-        n2 = ae * fu / GAMMA_A2
-        cap = min(n1, n2)
+        members, geom, _, _, fy, _ = _base(element, model, results)
+        cap = geom["Ag_cm2"] * fy / GAMMA_A1
         out = _finish("Tração axial", cap, results, members, "axial")
-        # O modelo não representa os detalhes de furos e ligação; An = Ag e Ct = 1.
-        out["parameters"] = {"Ag_cm2": geom["Ag_cm2"], "An_cm2": geom["Ag_cm2"],
-                             "Ae_cm2": ae, "Ct": ct, "fy_kn_cm2": fy,
-                             "fu_kn_cm2": fu, "gamma_a1": GAMMA_A1, "gamma_a2": GAMMA_A2,
-                             "Nt_Rd1_kn": n1, "Nt_Rd2_kn": n2, "Nt_Rd_kn": cap}
+        out["parameters"] = {"Ag_cm2": geom["Ag_cm2"], "fy_kn_cm2": fy,
+                             "gamma_a1": GAMMA_A1, "Nt_Rd_kn": cap}
         # O sinal axial do solver é positivo em compressão.
         critical = None
         combinations = []

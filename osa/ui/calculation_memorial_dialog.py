@@ -456,8 +456,6 @@ class CalculationMemorialDialog(QDialog):
             r"N_{et}": "Força axial de flambagem por torção",
             r"N_{ey}": "Força axial de flambagem por flexão em Y",
             r"N_{ez}": "Força axial de flambagem por flexão em Z",
-            r"N_{t,Rd1}": "Força axial resistente de cálculo por escoamento da seção bruta",
-            r"N_{t,Rd2}": "Força axial resistente de cálculo por ruptura da seção líquida efetiva",
             r"N_{t,Rd}": "Força axial resistente de cálculo à tração",
             r"V_{p\ell}": "Força cortante correspondente à plastificação",
             r"V_{y,Rd}": "Força cortante resistente de cálculo em Y",
@@ -699,62 +697,25 @@ class CalculationMemorialDialog(QDialog):
         )
         if verification.get("status") == "checked":
             ag = parameters.get("Ag_cm2")
-            an = parameters.get("An_cm2")
-            ae = parameters.get("Ae_cm2")
-            ct = parameters.get("Ct")
             fy = parameters.get("fy_kn_cm2")
-            fu = parameters.get("fu_kn_cm2")
             gamma_a1 = parameters.get("gamma_a1")
-            gamma_a2 = parameters.get("gamma_a2")
-            nrd1 = parameters.get("Nt_Rd1_kn")
-            nrd2 = parameters.get("Nt_Rd2_kn")
             nrd = parameters.get("Nt_Rd_kn")
-            checks = [
-                (
-                    "Área efetiva da seção transversal",
-                    equation_triplet(
-                        r"A_e", r"C_t \cdot A_n",
-                        rf"{decimal(ct, 2)} \cdot {decimal(an)}",
-                        decimal(ae), r"cm^2",
-                    ),
-                ),
-                (
-                    "Escoamento da seção bruta",
-                    equation_triplet(
-                        r"N_{t,Rd1}", r"\dfrac{A_g \cdot f_y}{\gamma_{a1}}",
-                        rf"\dfrac{{{decimal(ag)} \cdot {decimal(fy)}}}{{{decimal(gamma_a1, 2)}}}",
-                        decimal(nrd1), r"kN",
-                    ),
-                ),
-                (
-                    "Ruptura da seção líquida efetiva",
-                    equation_triplet(
-                        r"N_{t,Rd2}", r"\dfrac{A_e \cdot f_u}{\gamma_{a2}}",
-                        rf"\dfrac{{{decimal(ae)} \cdot {decimal(fu)}}}{{{decimal(gamma_a2, 2)}}}",
-                        decimal(nrd2), r"kN",
-                    ),
-                ),
-                (
-                    "Força axial resistente de cálculo à tração",
-                    equation_triplet(
-                        r"N_{t,Rd}", r"\min(N_{t,Rd1};\,N_{t,Rd2})",
-                        rf"\min({decimal(nrd1)};\,{decimal(nrd2)})",
-                        decimal(nrd), r"kN",
-                    ),
-                ),
-            ]
+            resistance_lines = equation_triplet(
+                r"N_{t,Rd}", r"\dfrac{A_g \cdot f_y}{\gamma_{a1}}",
+                rf"\dfrac{{{decimal(ag)} \cdot {decimal(fy)}}}{{{decimal(gamma_a1, 2)}}}",
+                decimal(nrd), r"kN",
+            )
+            variable = resistance_lines[0].split(" = ", 1)[0].strip()
+            axial_tension_content += (
+                f'<p style="margin:0 0 3px;color:#57606a">'
+                f'Força axial resistente de cálculo à tração '
+                f'({escape(equation_reference(variable))})</p>'
+                f'{spaced_equations(resistance_lines, named=False)}'
+            )
             applied = verification.get("applied_kn")
             utilization = verification.get("utilization")
             combination_name = escape(str(verification.get("critical_combination", "—")))
             status = "APROVADO" if utilization <= 1.0 else "REPROVADO"
-            for index, (check_name, latex_lines) in enumerate(checks):
-                top_spacing = "0" if index == 0 else "18px"
-                variable = latex_lines[0].split(" = ", 1)[0].strip()
-                axial_tension_content += (
-                    f'<p style="margin:{top_spacing} 0 3px;color:#57606a">'
-                    f'{escape(check_name)} ({escape(equation_reference(variable))})</p>'
-                    f'{spaced_equations(latex_lines, named=False)}'
-                )
             utilization_latex_lines = (
                 *equation_triplet(
                     r"\eta_t", r"\dfrac{N_{t,Sd}}{N_{t,Rd}}",
@@ -774,7 +735,7 @@ class CalculationMemorialDialog(QDialog):
         elif memory.get("profile_type") not in {"W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado", "Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             axial_tension_content += (
                 '<p style="margin:5px 0;color:#57606a">'
-                "A rotina atual de tração axial atende somente a perfis W, I e U Laminados."
+                "A rotina de tração axial não está disponível para este tipo de seção."
                 "</p>"
             )
         elif verification.get("status") == "not_checked":

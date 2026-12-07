@@ -401,12 +401,6 @@ def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
             "poisson": material_values[2], "unit_weight_kn_m3": material_values[3],
             "fy_kn_m2": material_values[4], "fu_kn_m2": material_values[5],
         }
-    gross_area_cm2 = geometry.get("area")
-    net_area_cm2 = gross_area_cm2  # O modelo ainda não armazena furos ou recortes.
-    net_area_factor = 1.0  # Valor inicial conforme a rotina de referência enviada.
-    effective_area_cm2 = (
-        net_area_factor * net_area_cm2 if net_area_cm2 is not None else None
-    )
     return {
         "element_name": element_name,
         "members": group_members,
@@ -441,10 +435,6 @@ def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
         },
         "material_parameters": material,
         "axial_tension": {
-            "Ag_cm2": gross_area_cm2,
-            "An_cm2": net_area_cm2,
-            "Ct": net_area_factor,
-            "Ae_cm2": effective_area_cm2,
             "verification": checks.get("axial_tension", selected_result),
         },
         "axial_compression": {

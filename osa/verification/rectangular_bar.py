@@ -9,7 +9,6 @@ from osa.verification.calculation_properties import calculation_property
 from osa.verification.restraints import restraint_lengths
 
 GAMMA_A1 = 1.10
-GAMMA_A2 = 1.35
 EPS = 1e-12
 MIN_FORCE_KN = 0.001
 MIN_MOMENT_KN_M = 0.001
@@ -116,18 +115,12 @@ def _axial_result(results, members, compression: bool, capacity: float):
 
 def verify_rectangular_bar_tension(element, model, results, family="Barra Retangular"):
     try:
-        members, p, _, _, fy, fu = _base(element, model, results, family)
-        gross = p["Ag_cm2"] * fy / GAMMA_A1
-        ct = calculation_property(model, element, "Ct", 1.0)
-        ae = p["Ag_cm2"] * ct
-        rupture = ae * fu / GAMMA_A2
-        capacity = min(gross, rupture)
+        members, p, _, _, fy, _ = _base(element, model, results, family)
+        capacity = p["Ag_cm2"] * fy / GAMMA_A1
         out = _axial_result(results, members, False, capacity)
         out["parameters"] = {
-            "Ag_cm2": p["Ag_cm2"], "An_cm2": p["Ag_cm2"], "Ae_cm2": ae,
-            "Ct": ct, "fy_kn_cm2": fy, "fu_kn_cm2": fu,
-            "gamma_a1": GAMMA_A1, "gamma_a2": GAMMA_A2,
-            "Nt_Rd1_kn": gross, "Nt_Rd2_kn": rupture, "Nt_Rd_kn": capacity,
+            "Ag_cm2": p["Ag_cm2"], "fy_kn_cm2": fy,
+            "gamma_a1": GAMMA_A1, "Nt_Rd_kn": capacity,
         }
         return out
     except (KeyError, TypeError, ValueError, ArithmeticError) as error:
@@ -357,8 +350,8 @@ def verify_rectangular_bar_shear_z(element, model, results, family="Barra Retang
 def _interaction(element, model, results, tension, compression, flex_y, flex_z, mode,
                  family="Barra Retangular"):
     try:
-        members, p, _, _, fy, fu = _base(element, model, results, family)
-        nt = min(p["Ag_cm2"] * fy / GAMMA_A1, p["Ag_cm2"] * fu / GAMMA_A2)
+        members, p, _, _, fy, _ = _base(element, model, results, family)
+        nt = p["Ag_cm2"] * fy / GAMMA_A1
         nc = (compression.get("parameters") or {}).get("Nc_Rd_kn")
         myr = (flex_y.get("parameters") or {}).get("MRd_kn_cm")
         mzr = (flex_z.get("parameters") or {}).get("MRd_kn_cm")
