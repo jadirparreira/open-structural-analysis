@@ -16,6 +16,16 @@ class LoadCaseBuilder:
         for action in model.actions.values():
             if action.load_case not in load_cases:
                 load_cases.append(action.load_case)
+            member = model.bars.get(action.target)
+            if (action.kind == "member_distributed_force_selfweight_Z"
+                    and member is not None and member.tension_only):
+                start = model.nodes[member.start_node]
+                end = model.nodes[member.end_node]
+                length = float(np.linalg.norm(np.array((end.x - start.x, end.y - start.y, end.z - start.z))))
+                initial, final = action.components
+                target.add_node_load(member.start_node, "FZ", length * (2 * initial + final) / 6, action.load_case)
+                target.add_node_load(member.end_node, "FZ", length * (initial + 2 * final) / 6, action.load_case)
+                continue
             self._apply_action(target, action)
         self._apply_plate_selfweight(target, model)
         return tuple(load_cases)

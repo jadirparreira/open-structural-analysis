@@ -290,11 +290,14 @@ class ModelBuilder:
         rows = []
         for index, ((start_ratio, start_node), (end_ratio, end_node)) in enumerate(pairwise(stations)):
             name = original_name if index == 0 else f"{original_name}::FE{index + 1}"
-            target.add_member(name, start_node, end_node, material, section)
+            source_member = source.bars.get(original_name)
+            tension_only = bool(source_member and source_member.tension_only)
+            target.add_member(name, start_node, end_node, material, section, tension_only=tension_only)
             if target._osa_disconnected_plate_nodes:
                 from .plate_connections import PlateAwareMember
                 target.members[name] = PlateAwareMember(
                     target, name, target.nodes[start_node], target.nodes[end_node], material, section,
+                    tension_only=tension_only,
                 )
             analysis_member = target.members[name]
             member = source.bars.get(original_name)
@@ -311,6 +314,12 @@ class ModelBuilder:
                 segment_releases[0::2] = [False] * 6
             if index < len(stations) - 2:
                 segment_releases[1::2] = [False] * 6
+            if tension_only:
+                # Retain one torsional restraint to avoid a singular local
+                # condensation; flexural rotations are free at both ends.
+                segment_releases = [False] * 12
+                for position in (6, 8, 9, 10, 11):
+                    segment_releases[position] = True
             if any(segment_releases):
                 dxa, dxb, dya, dyb, dza, dzb, rxa, rxb, rya, ryb, rza, rzb = segment_releases
                 target.def_releases(
@@ -326,8 +335,8 @@ class ModelBuilder:
         incident: dict[str, list[tuple[bool, bool]]] = {name: [] for name in source.nodes}
         for member in source.bars.values():
             # Application order is A/B by local degree of freedom.
-            incident[member.start_node].append((member.releases[8], member.releases[10]))
-            incident[member.end_node].append((member.releases[9], member.releases[11]))
+            incident[member.start_node].append((member.tension_only or member.releases[8], member.tension_only or member.releases[10]))
+            incident[member.end_node].append((member.tension_only or member.releases[9], member.tension_only or member.releases[11]))
         for rigid in source.rigid_bars.values():
             incident[rigid.start_node].append((False, False))
             incident[rigid.end_node].append((False, False))

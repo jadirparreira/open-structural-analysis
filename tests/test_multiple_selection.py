@@ -317,6 +317,21 @@ def test_mixed_node_support_click_disables_all_and_coordinate_edit_is_isolated(q
     assert (model.nodes["N2"].x, model.nodes["N2"].y) == (5, 1)
 
 
+@pytest.mark.parametrize("index", range(6))
+def test_first_support_click_updates_the_selected_degree_of_freedom(qt_app, index):
+    model = _model()
+    window = InspectorWindow(model)
+    window.selected = ("node", "N1")
+    panel = PropertyPanel(window)
+    panel.show_for("node", "N1")
+    if index >= 3:
+        panel._set_support_group("R")
+    panel._support_boxes[index].click()
+    assert model.nodes["N1"].supports == tuple(i == index for i in range(6))
+    panel._support_boxes[index].click()
+    assert model.nodes["N1"].supports == (False,) * 6
+
+
 def test_mixed_node_and_member_selection_can_inspect_both(qt_app):
     model = _model()
     window = InspectorWindow(model)

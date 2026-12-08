@@ -47,7 +47,7 @@ class MemberRenderer:
         )
         register_actor(actor, "bar", member.name)
         axes = self.axes.render(plotter, start, end, rotation=member.rotation, visible=axes_visible)
-        release_actors = self.releases.render(
+        release_actors = [] if member.tension_only else self.releases.render(
             plotter, start, end, member.releases, radius, rotation=member.rotation,
         )
         midpoint = ((start.x + end.x) / 2, (start.y + end.y) / 2,

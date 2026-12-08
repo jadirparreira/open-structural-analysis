@@ -399,6 +399,7 @@ class CalculatorVerifications(QFrame):
     verify_requested = Signal(tuple)
     _FAMILIES: ClassVar[frozenset] = frozenset({
         "W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado",
+        "Barra Circular", "Barra Quadrada", "Barra Retangular",
     })
     _CHECKS: ClassVar[tuple] = (
         ("axial_tension", "Tração axial", "5.2"),

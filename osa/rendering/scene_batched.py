@@ -24,6 +24,7 @@ from osa.model import StructuralModel
 from osa.verification import verification_elements
 from osa.verification.utilization_colors import (
     UNAVAILABLE_UTILIZATION_COLOR,
+    display_utilization,
     utilization_band_color,
 )
 
@@ -7457,7 +7458,7 @@ class StructureScene(QWidget):
             if not result:
                 rate = "N/D"
             elif result.get("status") == "not_applicable":
-                rate = "N/A"
+                rate = "0%" if display_utilization(result) == 0.0 else "N/A"
             elif result.get("status") == "checked":
                 utilization = result.get("utilization")
                 rate = (
@@ -8073,10 +8074,10 @@ class StructureScene(QWidget):
                 # Elements shown as N/D have no utilization band; keep them
                 # visually distinct from both checked and failed members.
                 color = UNAVAILABLE_UTILIZATION_COLOR
-            elif result.get("utilization") is None:
+            elif display_utilization(result) is None:
                 color = UNAVAILABLE_UTILIZATION_COLOR
             else:
-                color = self._utilization_band_color(result.get("utilization"))
+                color = self._utilization_band_color(display_utilization(result))
             if color is None:
                 continue
             for member_name in element.member_names:

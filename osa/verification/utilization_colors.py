@@ -11,6 +11,22 @@ UTILIZATION_COLOR_BANDS = (
 UTILIZATION_LIMIT_COLOR = "#FF1717"
 UNAVAILABLE_UTILIZATION_COLOR = "#D3D3D3"
 
+_DEMAND_CHECKS = frozenset({
+    "axial_tension", "axial_compression", "flexion_y", "flexion_z",
+    "shear_y", "shear_z", "flexao_obliqua", "flexotracao", "flexocompressao",
+})
+
+
+def display_utilization(result: dict | None):
+    """Show zero only when all implemented demand checks found no demand."""
+    if not result:
+        return None
+    checks = result.get("checks") or {}
+    if (result.get("status") == "not_applicable" and _DEMAND_CHECKS <= checks.keys()
+            and all(checks[key].get("status") == "not_applicable" for key in _DEMAND_CHECKS)):
+        return 0.0
+    return result.get("utilization")
+
 
 def utilization_band_color(utilization: object) -> str | None:
     """Return the model's thermometer color for a utilization ratio."""

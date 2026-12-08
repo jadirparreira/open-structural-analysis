@@ -295,6 +295,7 @@ class ProjectSerializer:
                     tuple(float(value) for value in item.get("solid_face_angles", (0.0, 0.0, 0.0, 0.0)))
                 ),
                 section_mirrored=bool(item.get("section_mirrored", False)),
+                tension_only=bool(item.get("tension_only", False)),
                 rotation_flexibility_percent=rotation_percent,
                 calculation_property_overrides=tuple(
                     (str(key), candidate._calculation_property_value(str(key), float(value)))

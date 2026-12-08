@@ -41,6 +41,7 @@ from osa.sections import section_shape
 from osa.verification.elements import verification_elements
 from osa.verification.utilization_colors import (
     UNAVAILABLE_UTILIZATION_COLOR,
+    display_utilization,
     utilization_band_color,
 )
 
@@ -513,7 +514,7 @@ class VerificationCalculator(QWidget):
 
     def _element_utilization(self, element) -> float | None:
         result = self.model.verification_results.get(element.key)
-        value = result.get("utilization") if result else None
+        value = display_utilization(result)
         try:
             value = float(value)
         except (TypeError, ValueError):

@@ -2058,6 +2058,7 @@ class StructuralModel:
         if "releases" in properties:
             changes["releases"] = source.releases
             changes["rotation_flexibility_percent"] = source.rotation_flexibility_percent
+            changes["tension_only"] = source.tension_only
         copied = replace(target, **changes)
         self.bars[target_name] = copied
         self._touch()
@@ -2583,6 +2584,13 @@ class StructuralModel:
             raise EntityNotFoundError(f"Barra '{name}' não encontrado.")
         rotation = self._member_rotation(rotation)
         self.bars[name] = replace(self.bars[name], rotation=rotation)
+        self._touch()
+        return self.bars[name]
+
+    def update_member_tension_only(self, name: str, enabled: bool) -> Bar:
+        if name not in self.bars:
+            raise EntityNotFoundError(f"Barra '{name}' não encontrado.")
+        self.bars[name] = replace(self.bars[name], tension_only=bool(enabled))
         self._touch()
         return self.bars[name]
 

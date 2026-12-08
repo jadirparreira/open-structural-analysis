@@ -31,6 +31,8 @@ from .support_renderer import build_support_mesh
 
 def has_semirigid_member_end(member, endpoint: str) -> bool:
     """Return whether one member end has an active rotational semirigidity."""
+    if member.tension_only:
+        return False
     positions = (0, 2, 4) if endpoint == "start" else (1, 3, 5)
     return any(0 < member.rotation_flexibility_percent[index] < 100 for index in positions)
 
@@ -619,14 +621,29 @@ class BatchedMemberRenderer:
             if member.color not in colors:
                 colors[member.color] = (_rgb(member.color), _rgb(member.color, 0.65))
             color, edge_color = colors[member.color]
-            line_segments.append((start, end, element_index, color))
+            if member.tension_only:
+                # Pattern dimensions are in model metres, independent of member length.
+                length = float(np.linalg.norm(delta))
+                dash_length, gap_length = 0.20, 0.10
+                segments = []
+                if length > 1e-12:
+                    direction = delta / length
+                    distance = 0.0
+                    while distance < length - 1e-10:
+                        dash_end = min(distance + dash_length, length)
+                        segments.append((start + direction * distance, start + direction * dash_end,
+                                         element_index, color))
+                        distance += dash_length + gap_length
+            else:
+                segments = [(start, end, element_index, color)]
+            line_segments.extend(segments)
             label_positions[element_index] = (
                 (start + end) / 2.0 + indicator_offset + (0.0, 0.0, marker_radius * 2.2)
             )
 
             basis = LocalAxesRenderer.basis(start_node, end_node, rotation=member.rotation)
             if basis is None:
-                fallback_segments.append((start, end, element_index, color))
+                fallback_segments.extend(segments)
                 continue
             local_x, local_y, local_z = basis
             length = float(np.linalg.norm(delta))
@@ -637,10 +654,11 @@ class BatchedMemberRenderer:
                     (midpoint, midpoint + axis * axis_scale, element_index, np.zeros(3, dtype=np.uint8))
                 )
             release_start = len(release_polylines)
-            self._append_release_polylines(
-                release_polylines, start + indicator_offset, end + indicator_offset,
-                member.releases, marker_radius, basis,
-            )
+            if not member.tension_only:
+                self._append_release_polylines(
+                    release_polylines, start + indicator_offset, end + indicator_offset,
+                    member.releases, marker_radius, basis,
+                )
             release_indices.extend([element_index] * (len(release_polylines) - release_start))
 
             # Os deslocamentos das faces sólidas são exclusivamente visuais:
@@ -685,7 +703,7 @@ class BatchedMemberRenderer:
                     section_sources[section_key] = None
             source = section_sources[section_key]
             if source is None:
-                fallback_segments.append((start, end, element_index, color))
+                fallback_segments.extend(segments)
                 continue
             face_vertices, face_connectivity, face_count, edge_vertices, edge_connectivity, edge_count = source
 

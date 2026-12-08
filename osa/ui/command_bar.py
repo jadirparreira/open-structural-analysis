@@ -1,5 +1,6 @@
 from .common import *
 from .window_frame import WindowFrame
+import unicodedata
 
 
 class CommandInput(QLineEdit):
@@ -169,7 +170,8 @@ class CommandBar(QFrame):
         self.window = window
         self.setObjectName("commandBar")
         self.setFixedWidth(620)
-        layout = QVBoxLayout(self); layout.setContentsMargins(8, 8, 8, 8)
+        layout = QHBoxLayout(self); layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
         self.input = CommandInput(self)
         self.input.setObjectName("commandInput")
         self.input.setPlaceholderText("Digite um comando…")
@@ -190,8 +192,90 @@ class CommandBar(QFrame):
         self._mcp_idle_timer.setSingleShot(True)
         self._mcp_idle_timer.setInterval(self._mcp_idle_grace_ms)
         self._mcp_idle_timer.timeout.connect(self._hide_mcp_working_indicator)
-        layout.addWidget(self.input)
+        self.search_input = QLineEdit(self)
+        self.search_input.setObjectName("commandInput")
+        self.search_input.setPlaceholderText("Pesquisar elementos…")
+        self.search_input.setToolTip("Pesquise por nome, material ou perfil e pressione Enter para selecionar.")
+        self.search_input.setMinimumWidth(0)
+        self.input.setMinimumWidth(0)
+        self.input.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.search_input.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.search_input.returnPressed.connect(self.search_elements)
+        layout.addWidget(self.input, 2)
+        layout.addWidget(self.search_input, 1)
         self.adjustSize()
+
+    def search_elements(self) -> None:
+        def normalize(value: object) -> str:
+            return "".join(
+                char for char in unicodedata.normalize("NFKD", str(value).casefold())
+                if not unicodedata.combining(char)
+            )
+
+        raw_query = self.search_input.text().strip()
+        exact_name = raw_query.startswith("(") and raw_query.endswith(")")
+        query = normalize(raw_query[1:-1].strip() if exact_name else raw_query)
+        if not query:
+            return
+        if self.window.palette.active_group == "Análise":
+            self.window.history.append("> <b>Pesquisa</b> <span style='color:#8c959f'>(Selecione outra área para selecionar elementos)</span>")
+            return
+        model = self.window.model
+        matches = []
+        for kind, collection in (("node", model.nodes), ("bar", model.bars),
+                                 ("rigid_bar", model.rigid_bars), ("plate", model.plates)):
+            for name, element in collection.items():
+                fields = (name, getattr(element, "material", ""),
+                          getattr(element, "section", ""), getattr(element, "profile", ""))
+                if (normalize(name) == query if exact_name else
+                        any(query in normalize(field) for field in fields if field)):
+                    matches.append((kind, name))
+        if not matches:
+            self.window.history.append("> <b>Pesquisa</b> <span style='color:#8c959f'>(Nenhum elemento encontrado)</span>")
+            return
+        self.window.scene.set_selection_highlight(matches)
+        self.window._selection_changed(tuple(matches))
+        if exact_name:
+            points = []
+            for kind, name in matches:
+                element = (model.nodes.get(name) if kind == "node" else
+                          model.bars.get(name) if kind == "bar" else
+                          model.rigid_bars.get(name) if kind == "rigid_bar" else
+                          model.plates.get(name))
+                if kind == "node":
+                    points.append((element.x, element.y, element.z))
+                elif kind in {"bar", "rigid_bar"}:
+                    for node_name in (element.start_node, element.end_node):
+                        node = model.nodes[node_name]
+                        points.append((node.x, node.y, node.z))
+                else:
+                    points.extend(element.contour)
+            if points:
+                plotter = self.window.scene.plotter
+                camera = plotter.camera
+                center = tuple(
+                    (min(point[axis] for point in points) + max(point[axis] for point in points)) / 2
+                    for axis in range(3)
+                )
+                extents = tuple(
+                    max(point[axis] for point in points) - min(point[axis] for point in points)
+                    for axis in range(3)
+                )
+                old_focal = tuple(camera.focal_point)
+                old_position = tuple(camera.position)
+                direction = tuple(old_position[i] - old_focal[i] for i in range(3))
+                camera.focal_point = center
+                camera.position = tuple(center[i] + direction[i] for i in range(3))
+                viewport = plotter.render_window.GetSize()
+                aspect = max(viewport[0] / max(viewport[1], 1), 1e-6)
+                camera.parallel_scale = max(
+                    extents[1] / 2, extents[0] / (2 * aspect), extents[2] / 2, 0.1
+                ) * 1.5
+                plotter.reset_camera_clipping_range()
+                plotter.render()
+        self.window.history.append(
+            f"> <b>Pesquisa</b> <span style='color:#57606a'>({len(matches)} elemento(s) encontrado(s))</span>"
+        )
 
     def set_mcp_busy(self, busy: bool) -> None:
         if busy:

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QStyle, QStyleOptionButton
 from osa.memorial_data import calculation_memory
 from osa.services import calculate_rigid_bar_stiffness
 from osa.verification.elements import verification_elements
+from osa.verification.utilization_colors import display_utilization
 
 from .calculation_memorial_dialog import CalculationMemorialDialog
 from .color_palette import HoneycombColorPalette
@@ -422,6 +423,7 @@ class PropertyPanel(QFrame):
         self._coordinates_widget: QWidget | None = None
         self._supports_widget: QWidget | None = None
         self._support_stiffness_inputs: list[QDoubleSpinBox] = []
+        self._support_boxes: list[QCheckBox] = []
         self._support_direction_inputs: list[SpringDirectionSwitch] = []
         self._plate_restriction_boxes: list[QCheckBox] = []
         self._plate_restriction_stiffness_inputs: list[QDoubleSpinBox] = []
@@ -1009,12 +1011,14 @@ class PropertyPanel(QFrame):
                         str(element_result.get("critical_combination", "N/D"))
                     )
             elif element_result.get("status") == "not_applicable":
-                status_text = "N/A"
+                status_text = None if display_utilization(element_result) == 0.0 else "N/A"
                 if memory_button is not None:
                     memory_button.setEnabled(True)
                     memory_button.setToolTip("Abrir memorial de cálculo")
                 for value in self._verification_result_values.values():
-                    value.setText(status_text)
+                    value.setText("N/A")
+                if status_text is None:
+                    self._verification_result_values["utilization"].setText("0,00%")
             else:
                 status_text = None
                 if memory_button is not None:
@@ -1079,6 +1083,7 @@ class PropertyPanel(QFrame):
             self._support_stack = supports
             self._support_stiffness_inputs.clear()
             self._support_direction_inputs.clear()
+            self._support_boxes.clear()
             supports_layouts = []
             for _group in range(2):
                 page = QWidget()
@@ -1089,6 +1094,7 @@ class PropertyPanel(QFrame):
                 supports_layouts.append(page_layout)
             for index, label in enumerate(("Dx", "Dy", "Dz", "Rx", "Ry", "Rz")):
                 checkbox = MixedCheckBox(label)
+                self._support_boxes.append(checkbox)
                 checkbox.setTristate(True)
                 checkbox.setStyleSheet(
                     "QCheckBox::indicator:indeterminate { background: #ffffff; "
@@ -1297,6 +1303,7 @@ class PropertyPanel(QFrame):
                 "QCheckBox::indicator:indeterminate { background: #ffffff; border-color: #0969da; }"
             )
             endpoint_indices = {"A": (0, 6, 2, 8, 4, 10), "B": (1, 7, 3, 9, 5, 11)}
+            tension_active = any(self.window.model.bars[name].tension_only for name in names)
             self._release_stack = QStackedWidget()
             self._release_rotation_percent_inputs.clear()
             for endpoint in ("A", "B"):
@@ -1318,6 +1325,7 @@ class PropertyPanel(QFrame):
                     translation_checkbox.setToolTip(release_tooltips[translation_label])
                     translation_checkbox.setStyleSheet(checkbox_style)
                     translation_checkbox.setCheckState(self._check_state([
+                        True if self.window.model.bars[member_name].tension_only else
                         not self.window.model.bars[member_name].releases[translation_index]
                         for member_name in names
                     ]))
@@ -1333,6 +1341,7 @@ class PropertyPanel(QFrame):
                     rotation_checkbox.setToolTip(release_tooltips[rotation_label])
                     rotation_checkbox.setStyleSheet(checkbox_style)
                     rotation_checkbox.setCheckState(self._check_state([
+                        (rotation_index == 7) if self.window.model.bars[member_name].tension_only else
                         not self.window.model.bars[member_name].releases[rotation_index]
                         for member_name in names
                     ]))
@@ -1349,10 +1358,12 @@ class PropertyPanel(QFrame):
                         QRegularExpression(r"\d*"), percent
                     ))
                     percent_values = [
+                        0 if self.window.model.bars[member_name].tension_only else
                         self.window.model.bars[member_name].rotation_flexibility_percent[rotation_index - 6]
                         for member_name in names
                     ]
                     rotation_states = [
+                        (rotation_index != 7) if self.window.model.bars[member_name].tension_only else
                         self.window.model.bars[member_name].releases[rotation_index]
                         for member_name in names
                     ]
@@ -1372,13 +1383,29 @@ class PropertyPanel(QFrame):
                 self._release_stack.addWidget(endpoint_widget)
             self._release_boxes = [box for box in release_boxes if box is not None]
             self._release_stack.setCurrentIndex(0)
+            self._release_stack.setEnabled(not tension_active)
             release_header = QWidget()
             release_header_layout = QHBoxLayout(release_header)
             release_header_layout.setContentsMargins(0, 0, 0, 0)
             release_header_layout.setSpacing(8)
             release_header_layout.addWidget(self.releases_title)
             release_header_layout.addStretch(1)
-            release_header_layout.addWidget(self._release_switch(), 0, Qt.AlignmentFlag.AlignVCenter)
+            release_switch = self._release_switch()
+            tension_button = QToolButton(release_header)
+            tension_button.setText("T")
+            tension_button.setObjectName("tensionOnlyButton")
+            tension_button.setCheckable(True)
+            tension_button.setFixedSize(release_switch.height(), release_switch.height())
+            tension_button.setChecked(all(self.window.model.bars[name].tension_only for name in names))
+            tension_button.setToolTip("Tirante: apenas tração, com vinculações definidas automaticamente.")
+            tension_button.setAccessibleName("Barra somente à tração")
+            tension_button.setStyleSheet(
+                "QToolButton { background: #ffffff; border: 1px solid #d0d7de; border-radius: 15px; padding: 0; color: #57606a; font-size: 12px; font-weight: 600; }"
+                "QToolButton:checked { background: #0969da; color: white; border-color: #0969da; }"
+            )
+            tension_button.toggled.connect(self._tension_only_changed)
+            release_header_layout.addWidget(tension_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            release_header_layout.addWidget(release_switch, 0, Qt.AlignmentFlag.AlignVCenter)
             self._releases_header = release_header
             self._releases_widget = self._release_stack
             self.layout.addWidget(release_header)
@@ -3022,6 +3049,7 @@ class PropertyPanel(QFrame):
         self._support_group = "D"
         self._support_stiffness_inputs.clear()
         self._support_direction_inputs.clear()
+        self._support_boxes.clear()
         self._plate_restriction_boxes.clear()
         self._plate_restriction_stiffness_inputs.clear()
         self._plate_restriction_direction_inputs.clear()
@@ -3142,7 +3170,7 @@ class PropertyPanel(QFrame):
     def _support_changed(self, index: int) -> None:
         if not self._selected or self._selected[0] != "node" or self._supports_widget is None:
             return
-        boxes = self._supports_widget.findChildren(QCheckBox)
+        boxes = self._support_boxes
         if len(boxes) != 6 or boxes[index].checkState() == Qt.CheckState.PartiallyChecked:
             return
         for name in self._selected_names("node"):
@@ -4009,6 +4037,32 @@ class PropertyPanel(QFrame):
                 self._plate_section_settings_button,
             )
         super().hideEvent(event)
+
+    def _tension_only_changed(self, enabled: bool) -> None:
+        names = self._selected_names("bar")
+        for name in names:
+            self.window.model_service.update_member_tension_only(name, enabled)
+            self.window.refresh_member_releases(name)
+        members = [self.window.model.bars[name] for name in names]
+        if not members or self._release_stack is None:
+            return
+        for index, checkbox in enumerate(self._release_boxes):
+            states = [
+                (index < 6 or index == 7) if member.tension_only else not member.releases[index]
+                for member in members
+            ]
+            with QSignalBlocker(checkbox):
+                checkbox.setCheckState(self._check_state(states))
+        for index, percent in self._release_rotation_percent_inputs.items():
+            values = [0 if member.tension_only else member.rotation_flexibility_percent[index - 6]
+                      for member in members]
+            released = [(index != 7) if member.tension_only else member.releases[index]
+                        for member in members]
+            with QSignalBlocker(percent):
+                percent.setText(str(values[0]) if self._all_equal(values) and not any(released) else "")
+                percent.setPlaceholderText("Variado" if not self._all_equal(values) else "")
+                percent.setEnabled(not any(released))
+        self._release_stack.setEnabled(not any(member.tension_only for member in members))
 
     def _releases_changed(self, index: int, state: int) -> None:
         if not self._selected or self._selected[0] != "bar" or len(self._release_boxes) != 12:

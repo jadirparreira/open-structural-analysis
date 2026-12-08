@@ -280,6 +280,21 @@ def test_copy_member_properties_keeps_unselected_fields_on_the_destination():
     assert copied.rotation == 135
 
 
+@pytest.mark.parametrize("source_tension,target_tension", [(True, False), (False, True)])
+def test_copy_releases_transfers_tension_only_state(source_tension, target_tension):
+    model, _ = session()
+    for index in range(4):
+        model.add_node(f"N{index + 1}", index, 0, 0)
+    model.add_bar("B1", "N1", "N2")
+    model.add_bar("B2", "N3", "N4")
+    model.update_member_tension_only("B1", source_tension)
+    model.update_member_tension_only("B2", target_tension)
+    model.copy_bar_properties("B1", "B2", frozenset({"color"}))
+    assert model.bars["B2"].tension_only == target_tension
+    model.copy_bar_properties("B1", "B2", frozenset({"releases"}))
+    assert model.bars["B2"].tension_only == source_tension
+
+
 def test_copy_elements_translates_members_and_creates_unselected_endpoint_nodes():
     model, _commands = session()
     model.add_node("N1", 0, 0, 0)

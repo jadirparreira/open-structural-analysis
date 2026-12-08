@@ -224,5 +224,7 @@ def test_u_member_slenderness_is_reported_but_does_not_decide_approval():
 
     assert slenderness["parameters"]["lambda_z"] > slenderness["parameters"]["compression_limit"]
     assert element["status"] == "not_applicable"
+    from osa.verification.utilization_colors import display_utilization
+    assert display_utilization(element) == 0.0
     assert verification["summary"]["rejected"] == 0
     assert verification["summary"]["unverified"] == 0

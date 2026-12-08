@@ -37,6 +37,57 @@ class _TestActor:
         return self._mapper
 
 
+def test_tension_only_member_activates_per_load_combination():
+    from osa.analysis.pynite.model_builder import ModelBuilder
+
+    model = StructuralModel()
+    for name, x in (("N1", 0), ("N2", 1), ("N3", 2)):
+        model.add_node(name, x, 0, 0)
+    for name, start, end in (("B1", "N1", "N2"), ("B2", "N2", "N3")):
+        model.add_bar(name, start, end)
+        model.update_bar_material(name, "ASTM A36", model.materials["ASTM A36"])
+        model.update_bar_section(name, "Barra Circular")
+        model.update_member_profile(name, "D 20", {"d": 20})
+        model.update_member_tension_only(name, True)
+    model.update_node_supports("N1", (True,) * 6)
+    model.update_node_supports("N3", (True,) * 6)
+    model.update_node_supports("N2", (False, True, True, True, True, True))
+    target = ModelBuilder().build(model)
+    target.add_node_load("N2", "FX", 10, "direita")
+    target.add_node_load("N2", "FX", -10, "esquerda")
+    target.add_load_combo("direita", {"direita": 1})
+    target.add_load_combo("esquerda", {"esquerda": 1})
+    target.analyze()
+    assert target.members["B1"].active["direita"]
+    assert not target.members["B2"].active["direita"]
+    assert not target.members["B1"].active["esquerda"]
+    assert target.members["B2"].active["esquerda"]
+
+
+def test_tension_only_selfweight_accumulates_at_shared_node():
+    from Pynite import FEModel3D
+
+    model = StructuralModel()
+    for name, x in (("N1", 0), ("N2", 2), ("N3", 5)):
+        model.add_node(name, x, 0, 0)
+    for name, start, end in (("B1", "N1", "N2"), ("B2", "N2", "N3")):
+        model.add_bar(name, start, end)
+        model.update_member_tension_only(name, True)
+        ActionService(model).add_member_selfweight(name, -2.0, "Peso próprio")
+    target = FEModel3D()
+    for node in model.nodes.values():
+        target.add_node(node.name, node.x, node.y, node.z)
+
+    LoadCaseBuilder().apply(target, model)
+
+    def weight(name):
+        return sum(value for direction, value, case in target.nodes[name].NodeLoads
+                   if direction == "FZ" and case == "Peso próprio")
+    assert weight("N1") == pytest.approx(-2)
+    assert weight("N2") == pytest.approx(-5)
+    assert weight("N3") == pytest.approx(-3)
+
+
 def _vertical_action_totals(model):
     totals = {}
     for action in model.actions.values():

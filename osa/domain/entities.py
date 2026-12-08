@@ -93,6 +93,7 @@ class Member:
     name: str
     start_node: str
     end_node: str
+    tension_only: bool = field(default=False, kw_only=True)
     material: str = "Indefinido"
     material_values: tuple[float, ...] = (200000000.0, 76900000.0, 0.30, 78.5, 250.0, 400.0)
     section: str = ""

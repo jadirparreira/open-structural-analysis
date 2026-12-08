@@ -28,6 +28,8 @@ def install_semirigid_connections(target, source) -> None:
     """
 
     for name, source_member in source.bars.items():
+        if source_member.tension_only:
+            continue
         if not any(0 < value < 100 for value in source_member.rotation_flexibility_percent):
             continue
 
