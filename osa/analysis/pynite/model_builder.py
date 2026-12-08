@@ -30,6 +30,7 @@ class ModelBuilder:
             raise RuntimeError("PyNiteFEA não está disponível neste ambiente.") from error
         target = FEModel3D()
         target._osa_member_segments = {}
+        target._osa_principal_offsets = {}
         target._osa_plate_elements = {}
         target._osa_plate_edges = {}
         target._osa_plate_surface_axes = {}
@@ -219,6 +220,15 @@ class ModelBuilder:
             releases = list(member.releases)
             for index, percent in zip((6, 7, 8, 9, 10, 11), member.rotation_flexibility_percent):
                 releases[index] = releases[index] or percent >= 100
+            rotation = member.rotation
+            if member.section == "Z90 Formado":
+                angle = properties.principal_axis_angle_deg
+                if any(releases[i] != releases[j] for i, j in ((2, 4), (3, 5), (8, 10), (9, 11))) or any(
+                    0 < value < 100 for value in member.rotation_flexibility_percent[2:]
+                ):
+                    raise ValueError(f"A barra '{member.name}' usa Z90 com liberações direcionais incompatíveis.")
+                target._osa_principal_offsets[member.name] = angle
+                rotation += angle
             stations = self._mesh_stations(
                 source, member.start_node, member.end_node,
                 [node for node, bars in zip(beam_mesh_names, beam_mesh_members) if member.name in bars],
@@ -226,7 +236,7 @@ class ModelBuilder:
             )
             self._add_member_segments(
                 target, source, member.name, stations, member.material, section_name,
-                member.rotation, releases, target._osa_member_segments,
+                rotation, releases, target._osa_member_segments,
             )
         for rigid in source.rigid_bars.values():
             properties = calculate_rigid_bar_properties(source, rigid)

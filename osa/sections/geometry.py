@@ -30,6 +30,7 @@ from .contours import (
     t_svg_path,
     u_formed_svg_path,
     z_formed_svg_path,
+    z90_formed_svg_path,
 )
 
 Point = tuple[float, float]
@@ -261,6 +262,8 @@ def _raw_loops(family: str, geometry: dict[str, float], arc_steps: int) -> tuple
         return _svg_loops(c_formed_svg_path(float(geometry["d"]), float(geometry["bf"]), float(geometry["c"]), float(geometry["t"])), arc_steps)
     if family == "Z Formado":
         return _svg_loops(z_formed_svg_path(float(geometry["d"]), float(geometry["bf"]), float(geometry["t"])), arc_steps)
+    if family == "Z90 Formado":
+        return _svg_loops(z90_formed_svg_path(float(geometry["d"]), float(geometry["bf"]), float(geometry["c"]), float(geometry["t"]), ri=geometry.get("ri")), arc_steps)
     if family == "L Formado":
         return _svg_loops(l_formed_svg_path(float(geometry["d"]), float(geometry["bf"]), float(geometry["t"])), arc_steps)
     if family == "Cartola Formado":

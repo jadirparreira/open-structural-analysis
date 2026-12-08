@@ -1,0 +1,568 @@
+"""Derive display equations from the inputs stored with the governing check."""
+
+from math import isfinite, sqrt
+
+
+def _num(value):
+    return f"{float(value):.4f}".rstrip("0").rstrip(".").replace(".", "{,}")
+
+
+def _latex(symbol, expression, substitution=None):
+    return f"{symbol} = {expression}" + (f" = {substitution}" if substitution else "")
+
+
+def _step(label, symbol, expression, value, unit="", substitution=None):
+    text = _latex(symbol, expression, substitution)
+    suffix = rf"\,\mathrm{{{unit}}}" if unit else ""
+    return label, rf"{text} = {_num(value)}{suffix}", f"{label}: {_num(value).replace('{,}', ',')} {unit}".strip()
+
+
+def _fraction(a, b):
+    return rf"\frac{{{a}}}{{{b}}}"
+
+
+def _numeric_fraction(a, b):
+    return _fraction(_num(a), _num(b))
+
+
+def _minimum(label, symbol, candidates, resistance, unit):
+    valid = [(term, value) for term, value in candidates if value is not None]
+    if not valid or resistance is None:
+        return
+    symbols, numbers = zip(*valid)
+    if len(valid) == 1:
+        yield _step(label, symbol, symbols[0], resistance, unit)
+    else:
+        yield _step(
+            label,
+            symbol,
+            r"\min(" + ",".join(symbols) + ")",
+            resistance,
+            unit,
+            r"\min(" + ",".join(map(_num, numbers)) + ")",
+        )
+
+
+def _input(label, symbol, value, unit):
+    if value is not None:
+        yield label, rf"{symbol} = {_num(value)}\,\mathrm{{{unit}}}", f"{label}: {value:.4g} {unit}"
+
+
+def _tension(p, resistance):
+    options = (
+        ("Escoamento da seção bruta", r"N_{t,Rd,g}", "Ag_mm2", "fy_mpa", r"A_g f_y", 1.1, "Nt_escoamento_kn"),
+        ("Ruptura da seção líquida da barra", r"N_{t,Rd,n}", "An0_mm2", "fu_mpa", r"A_{n0} f_u", 1.35, "Nt_ruptura_kn"),
+    )
+    for label, symbol, area, strength, formula, gamma, result in options:
+        if p.get(area) is not None and p.get(strength) is not None and p.get(result) is not None:
+            yield _step(
+                label,
+                symbol,
+                _fraction(formula, r"\gamma\,10^3"),
+                p[result],
+                "kN",
+                _fraction(rf"{_num(p[area])}\cdot {_num(p[strength])}", rf"{_num(gamma)}\cdot 10^3"),
+            )
+        else:
+            yield from _input(label, symbol, p.get(result), "kN")
+    yield from _minimum(
+        "Resistência de cálculo à tração", r"N_{t,Rd}", [(row[1], p.get(row[-1])) for row in options], resistance, "kN"
+    )
+
+
+def _local(label, symbol, nominal_symbol, elastic_symbol, nominal, elastic, design, unit, gamma):
+    if elastic:
+        slenderness = sqrt(nominal / elastic)
+        yield _step(
+            "Esbeltez reduzida para flambagem local",
+            r"\lambda_\ell",
+            rf"\sqrt{{{_fraction(nominal_symbol, elastic_symbol)}}}",
+            slenderness,
+            substitution=rf"\sqrt{{{_numeric_fraction(nominal, elastic)}}}",
+        )
+    if not elastic or slenderness <= 0.776:
+        formula = _fraction(nominal_symbol, r"\gamma")
+        substituted = _numeric_fraction(nominal, gamma)
+    else:
+        denominator = r"\gamma\lambda_\ell^{0{,}8}"
+        first = _fraction(nominal_symbol, denominator)
+        correction = _fraction("0{,}15", r"\lambda_\ell^{0{,}8}")
+        formula = rf"{first}\left(1-{correction}\right)"
+        power = rf"{_num(slenderness)}^{{0{{,}}8}}"
+        first = _fraction(_num(nominal), rf"{_num(gamma)}\cdot {power}")
+        substituted = rf"{first}\left(1-{_fraction('0{,}15', power)}\right)"
+    yield _step(label, symbol, formula, design, unit, substituted)
+
+
+def _widths(trace):
+    for i, plate in enumerate(trace["plates"], 1):
+        total, kept = plate["b_mm"], plate["b_eff_mm"]
+        if abs(kept - total) > 1e-6:
+            yield _step(
+                f"Largura efetiva da chapa {i}",
+                rf"b_{{ef,{i}}}",
+                rf"\rho_{{{i}}} b_{{{i}}}",
+                kept,
+                "mm",
+                rf"{_num(kept / total)}\cdot {_num(total)}",
+            )
+
+
+def _mse_modulus(label, symbol, gross_symbol, gross, effective, moment, critical):
+    slenderness = sqrt(moment / critical) if critical else 0.0
+    if critical:
+        yield _step(
+            "Esbeltez local da seção",
+            r"\lambda_p",
+            r"\sqrt{M_{ref}/M_\ell}",
+            slenderness,
+            substitution=rf"\sqrt{{{_numeric_fraction(moment, critical)}}}",
+        )
+    if slenderness <= 0.673:
+        yield _step(label, symbol, gross_symbol, effective, r"mm^3")
+    else:
+        factor = r"\frac{1-0{,}22/\lambda_p}{\lambda_p}"
+        yield _step(
+            label,
+            symbol,
+            rf"{gross_symbol}{factor}",
+            effective,
+            r"mm^3",
+            rf"{_num(gross)}\cdot {_num(effective / gross)}",
+        )
+
+
+def _mle_modulus(label, symbol, trace, effective):
+    if not trace:
+        yield from _input(label, symbol, effective, r"mm^3")
+        return
+    yield from _widths(trace)
+    yield _step(
+        label,
+        symbol,
+        r"\frac{I_{ef}}{c_{ef}}",
+        effective,
+        r"mm^3",
+        _numeric_fraction(trace["I_mm4"], trace["fibre_mm"]),
+    )
+
+
+def _compression(p, resistance):
+    global_rd, dist_rd = p.get("Nc_global_rd_kn"), p.get("Nc_dist_rd_kn")
+    for label, symbol, key in (
+        ("Força crítica global", r"N_e", "Ne_kn"),
+        ("Força crítica local", r"N_\ell", "N_local_kn"),
+        ("Força crítica distorcional", r"N_{dist}", "N_dist_kn"),
+    ):
+        yield from _input(label, symbol, p.get(key), "kN")
+    if global_rd is None:
+        return
+    area, fy, nominal, ne = (p[key] for key in ("Ag_mm2", "fy_mpa", "N_Re_kn", "Ne_kn"))
+    ny = area * fy / 1000
+    slenderness = sqrt(ny / ne)
+    yield _step(
+        "Esbeltez reduzida global",
+        r"\lambda_0",
+        rf"\sqrt{{{_fraction(r'A_gf_y', r'10^3 N_e')}}}",
+        slenderness,
+        substitution=rf"\sqrt{{{_numeric_fraction(ny, ne)}}}",
+    )
+    chi = nominal / ny
+    if slenderness <= 1.5:
+        chi_formula, substitution = r"0{,}658^{\lambda_0^2}", rf"0{{,}}658^{{({_num(slenderness)})^2}}"
+    else:
+        chi_formula, substitution = (
+            _fraction(r"0{,}877", r"\lambda_0^2"),
+            _fraction(r"0{,}877", rf"{_num(slenderness)}^2"),
+        )
+    yield _step("Fator de redução global", r"\chi", chi_formula, chi, substitution=substitution)
+    if p.get("Aef_mm2") is None:
+        yield _step(
+            "Força nominal por flambagem global",
+            r"N_{Re}",
+            r"\chi A_g f_y/10^3",
+            nominal,
+            "kN",
+            rf"{_num(chi)}\cdot {_num(area)}\cdot {_num(fy)}/10^3",
+        )
+        yield from _local(
+            "Resistência por flambagem global e local",
+            r"N_{c,Rd,g\ell}",
+            r"N_{Re}",
+            r"N_\ell",
+            nominal,
+            p.get("N_local_kn"),
+            global_rd,
+            "kN",
+            1.2,
+        )
+    else:
+        aef = p["Aef_mm2"]
+        trace = p.get("width_trace")
+        local = p.get("N_local_kn")
+        if trace:
+            yield from _widths(trace)
+            removed = sum(plate["b_mm"] - plate["b_eff_mm"] for plate in trace["plates"])
+            yield _step(
+                "Área efetiva",
+                r"A_{ef}",
+                r"A_g-t\sum_i(b_i-b_{ef,i})",
+                aef,
+                r"mm^2",
+                rf"{_num(area)}-{_num(trace['t_mm'])}\cdot {_num(removed)}",
+            )
+        elif local:
+            lp = sqrt(nominal / local)
+            yield _step(
+                "Esbeltez local da seção",
+                r"\lambda_p",
+                r"\sqrt{\chi N_y/N_\ell}",
+                lp,
+                substitution=rf"\sqrt{{{_numeric_fraction(nominal, local)}}}",
+            )
+            formula = r"A_g" if lp <= 0.776 else r"A_g\,\frac{1-0{,}15/\lambda_p^{0{,}8}}{\lambda_p^{0{,}8}}"
+            yield _step("Área efetiva", r"A_{ef}", formula, aef, r"mm^2", rf"{_num(area)}\cdot {_num(aef / area)}")
+        else:
+            yield _step("Área efetiva", r"A_{ef}", "A_g", aef, r"mm^2")
+        yield _step(
+            "Resistência por flambagem global e local",
+            r"N_{c,Rd,g\ell}",
+            _fraction(r"\chi A_{ef} f_y", r"\gamma\,10^3"),
+            global_rd,
+            "kN",
+            _fraction(rf"{_num(chi)}\cdot {_num(aef)}\cdot {_num(fy)}", r"1{,}2\cdot 10^3"),
+        )
+    if dist_rd is not None:
+        ld = sqrt(ny / p["N_dist_kn"])
+        yield _step(
+            "Esbeltez distorcional",
+            r"\lambda_{dist}",
+            r"\sqrt{N_y/N_{dist}}",
+            ld,
+            substitution=rf"\sqrt{{{_numeric_fraction(ny, p['N_dist_kn'])}}}",
+        )
+        chi_formula = r"1" if ld <= 0.561 else r"\frac{1-0{,}25/\lambda_{dist}^{1{,}2}}{\lambda_{dist}^{1{,}2}}"
+        chi_dist = dist_rd * 1.2 / ny
+        yield _step("Fator de redução distorcional", r"\chi_{dist}", chi_formula, chi_dist)
+        yield _step(
+            "Resistência por flambagem distorcional",
+            r"N_{c,Rd,dist}",
+            r"\chi_{dist} N_y / \gamma",
+            dist_rd,
+            "kN",
+            _fraction(rf"{_num(chi_dist)}\cdot {_num(ny)}", r"1{,}2"),
+        )
+    yield from _minimum(
+        "Resistência de cálculo à compressão",
+        r"N_{c,Rd}",
+        [(r"N_{c,Rd,g\ell}", global_rd), (r"N_{c,Rd,dist}", dist_rd)],
+        resistance,
+        "kN",
+    )
+
+
+def _flexion(p, axis, resistance):
+    unit = r"kN\,m"
+    for label, symbol, key in (
+        ("Momento crítico de flambagem lateral com torção", r"M_e", "Me_kn_m"),
+        ("Momento crítico local", r"M_\ell", "M_local_kn_m"),
+        ("Momento crítico distorcional", r"M_{dist}", "M_dist_kn_m"),
+    ):
+        yield from _input(label, symbol, p.get(key), unit)
+    if p.get("M_yield_kn_m") is None:
+        yield from _input("Módulo resistente efetivo", r"W_{ef}", p.get("Wef_mm3"), r"mm^3")
+        return
+    my, fy, chi, local_rd = (p[key] for key in ("M_yield_kn_m", "fy_mpa", "chi_flt", "M_local_rd_kn_m"))
+    m_flt = p["M_stability_rd_kn_m"]
+    yield _step(
+        "Momento de início de escoamento da seção bruta",
+        r"M_y",
+        r"W_g f_y/10^6",
+        my,
+        unit,
+        rf"{_num(p['Wg_mm3'])}\cdot {_num(fy)}/10^6",
+    )
+    if p.get("Me_kn_m"):
+        numerator = my if p["method"] == "MRD" else p["M_comp_kn_m"]
+        yield _step(
+            "Esbeltez reduzida para flambagem lateral com torção",
+            r"\lambda_0",
+            r"\sqrt{M_{ref}/M_e}",
+            sqrt(numerator / p["Me_kn_m"]),
+            substitution=rf"\sqrt{{{_numeric_fraction(numerator, p['Me_kn_m'])}}}",
+        )
+        slenderness = sqrt(numerator / p["Me_kn_m"])
+        formula = (
+            r"1"
+            if slenderness <= 0.6
+            else (r"1{,}11(1-0{,}278\lambda_0^2)" if slenderness < 1.336 else r"1/\lambda_0^2")
+        )
+        yield _step("Fator de redução para flambagem lateral com torção", r"\chi_{FLT}", formula, chi)
+    if p["method"] == "MRD":
+        nominal = my * chi
+        yield _step(
+            "Momento nominal por flambagem lateral com torção",
+            r"M_{Re}",
+            r"\chi_{FLT} M_y",
+            nominal,
+            unit,
+            rf"{_num(chi)}\cdot {_num(my)}",
+        )
+        yield from _local(
+            "Resistência por flambagem lateral com torção e local",
+            r"M_{Rd,g\ell}",
+            r"M_{Re}",
+            r"M_\ell",
+            nominal,
+            p.get("M_local_kn_m"),
+            m_flt,
+            unit,
+            1.1,
+        )
+    else:
+        wef = p["Wef_mm3"]
+        yield_label = "Módulo resistente efetivo no escoamento"
+        if p["method"] == "MLE":
+            yield from _mle_modulus(yield_label, r"W_{ef}", p.get("width_yield"), wef)
+        else:
+            yield from _mse_modulus(yield_label, r"W_{ef}", "W_g", p["Wg_mm3"], wef, my, p.get("M_local_kn_m"))
+        yield _step(
+            "Início de escoamento da seção efetiva",
+            r"M_{Rd,\ell}",
+            r"W_{ef}f_y/(\gamma\,10^6)",
+            local_rd,
+            unit,
+            rf"{_num(wef)}\cdot {_num(fy)}/(1{{,}}1\cdot10^6)",
+        )
+        wcef = p["Wcef_mm3"] if p["method"] == "MLE" else m_flt * 1.1e6 / (chi * fy)
+        ltb_label = "Módulo resistente efetivo na fibra comprimida"
+        if p["method"] == "MLE":
+            yield from _mle_modulus(ltb_label, r"W_{c,ef}", p.get("width_ltb"), wcef)
+        else:
+            mc = p["M_comp_kn_m"]
+            yield from _mse_modulus(ltb_label, r"W_{c,ef}", "W_c", mc * 1e6 / fy, wcef, chi * mc, p.get("M_local_kn_m"))
+        yield _step(
+            "Resistência por flambagem lateral com torção",
+            r"M_{Rd,FLT}",
+            r"\chi_{FLT}W_{c,ef}f_y/(\gamma\,10^6)",
+            m_flt,
+            unit,
+            rf"{_num(chi)}\cdot {_num(wcef)}\cdot {_num(fy)}/(1{{,}}1\cdot10^6)",
+        )
+    panel, dist = p["M_panel_rd_kn_m"], p["M_dist_rd_kn_m"]
+    if panel is not None:
+        if p["method"] == "MRD":
+            yield from _local(
+                "Resistência local da seção",
+                r"M_{Rd,\ell}",
+                r"M_y",
+                r"M_\ell",
+                my,
+                p.get("M_local_kn_m"),
+                local_rd,
+                unit,
+                1.1,
+            )
+        yield _step(
+            "Resistência com painel conectado à mesa tracionada",
+            r"M_{Rd,F}",
+            r"R\,M_{Rd,\ell}",
+            panel,
+            unit,
+            rf"{_num(p['fator_R'])}\cdot {_num(local_rd)}",
+        )
+    if dist is not None:
+        ld = sqrt(my / p["M_dist_kn_m"])
+        yield _step(
+            "Esbeltez distorcional",
+            r"\lambda_{dist}",
+            r"\sqrt{M_y/M_{dist}}",
+            ld,
+            substitution=rf"\sqrt{{{_numeric_fraction(my, p['M_dist_kn_m'])}}}",
+        )
+        cd = dist * 1.1 / my
+        formula = r"1" if ld <= 0.673 else r"\frac{1-0{,}22/\lambda_{dist}}{\lambda_{dist}}"
+        yield _step("Fator de redução distorcional", r"\chi_{dist}", formula, cd)
+        yield _step(
+            "Resistência por flambagem distorcional",
+            r"M_{Rd,dist}",
+            r"\chi_{dist} M_y/\gamma",
+            dist,
+            unit,
+            _fraction(rf"{_num(cd)}\cdot {_num(my)}", r"1{,}1"),
+        )
+    if panel is not None:
+        candidates = [(r"M_{Rd,F}", panel)]
+    elif p["method"] == "MRD":
+        candidates = [(r"M_{Rd,g\ell}", m_flt)]
+    else:
+        candidates = [(r"M_{Rd,\ell}", local_rd), (r"M_{Rd,FLT}", m_flt)]
+    yield from _minimum(
+        "Resistência de cálculo à flexão", rf"M_{{{axis},Rd}}", [*candidates, (r"M_{Rd,dist}", dist)], resistance, unit
+    )
+
+
+def _shear(p, axis, resistance):
+    plates = p.get("plates", ())
+    symbols, capacities = [], []
+    for i, plate in enumerate(plates, 1):
+        h, t, k, fy, e, rd = (plate[key] for key in ("h_mm", "t_mm", "kv", "fy_mpa", "E_mpa", "V_Rd_kn"))
+        factor = sqrt(e * k / fy)
+        yield _step(
+            "Relação altura/espessura da chapa", rf"(h/t)_{{{i}}}", "h/t", h / t, substitution=_numeric_fraction(h, t)
+        )
+        if h / t <= 1.08 * factor:
+            formula, subst = r"0{,}6 f_y h t", rf"0{{,}}6\cdot {_num(fy)}\cdot {_num(h)}\cdot {_num(t)}"
+        elif h / t <= 1.4 * factor:
+            formula = r"0{,}65t^2\sqrt{k_v f_y E}"
+            subst = rf"0{{,}}65\cdot {_num(t)}^2\sqrt{{{_num(k)}\cdot {_num(fy)}\cdot {_num(e)}}}"
+        else:
+            formula = _fraction(r"0{,}905E k_v t^3", "h")
+            subst = _fraction(rf"0{{,}}905\cdot {_num(e)}\cdot {_num(k)}\cdot {_num(t)}^3", _num(h))
+        symbol = rf"V_{{Rd,{i}}}"
+        yield _step(
+            f"Resistência ao cortante da chapa {i}",
+            symbol,
+            _fraction(formula, r"\gamma\,10^3"),
+            rd,
+            "kN",
+            _fraction(subst, r"1{,}1\cdot 10^3"),
+        )
+        symbols.append(symbol)
+        capacities.append(_num(rd))
+    if symbols and resistance is not None:
+        yield _step(
+            "Resistência de cálculo ao cortante",
+            rf"V_{{{axis},Rd}}",
+            "+".join(symbols),
+            resistance,
+            "kN",
+            "+".join(capacities) if len(plates) > 1 else None,
+        )
+
+
+def _interaction(p, utilization, axial):
+    terms, numeric = [], []
+    if axial and p.get("N_rd"):
+        terms.append(_fraction(r"N_{Sd}", r"N_{Rd}"))
+        numeric.append(_numeric_fraction(p["N_sd"], p["N_rd"]))
+    for axis in "yz":
+        if not p.get(f"M{axis}_rd"):
+            return
+        terms.append(_fraction(rf"\left|M_{{{axis},Sd}}\right|", rf"M_{{{axis},Rd}}"))
+        numeric.append(_numeric_fraction(p[f"M{axis}_sd"], p[f"M{axis}_rd"]))
+    yield _step(
+        "Interação entre os esforços da mesma seção",
+        r"\eta",
+        " + ".join(terms),
+        utilization,
+        substitution=" + ".join(numeric),
+    )
+
+
+def _moment_shear(p, utilization):
+    candidates = []
+    for pair in p.get("pairs", ()):
+        axis = pair["axis"]
+        mr = r"\frac{|M_{Sd}|}{M_{Rd,\ell}}"
+        vr = r"\frac{|V_{Sd}|}{V_{Rd}}"
+        m = _numeric_fraction(pair["M_sd"], pair["M_rd"])
+        v = _numeric_fraction(pair["V_sd"], pair["V_rd"])
+        symbol = rf"\eta_{{MV,{axis}}}"
+        candidates.append((symbol, pair["ratio"]))
+        if pair["applies"] and pair["stiffened"]:
+            formula, substitution = _fraction(rf"0{{,}}6{mr}+{vr}", r"1{,}3"), _fraction(rf"0{{,}}6{m}+{v}", r"1{,}3")
+        elif pair["applies"]:
+            formula, substitution = rf"({mr})^2+({vr})^2", rf"({m})^2+({v})^2"
+        else:
+            yield from _input(f"Interação dispensada no eixo {axis.upper()}", symbol, 0.0, "")
+            continue
+        yield _step(
+            f"Interação de momento e cortante no eixo {axis.upper()}",
+            symbol,
+            formula,
+            pair["ratio"],
+            substitution=substitution,
+        )
+    yield from _max_interactions(candidates, utilization)
+
+
+def _max_interactions(candidates, utilization):
+    if not candidates:
+        return
+    symbols, ratios = zip(*candidates)
+    if len(symbols) == 1:
+        yield _step("Taxa de utilização", r"\eta_{MV}", symbols[0], utilization)
+    else:
+        yield _step(
+            "Taxa de utilização",
+            r"\eta_{MV}",
+            r"\max(" + ",".join(symbols) + ")",
+            utilization,
+            substitution=r"\max(" + ",".join(map(_num, ratios)) + ")",
+        )
+
+
+def equations_for(key, item, resistance_key):
+    """Yield caption, MathText expression, and a text fallback for each row."""
+    p = item.get("parameters") or {}
+    moment = key.startswith("flexion_")
+    scale = 100 if moment else 1
+    demand = item.get("applied_kn_cm" if moment else "applied_kn")
+    resistance = p.get(resistance_key)
+    if resistance is not None:
+        resistance /= scale
+    utilization = item.get("utilization")
+    if key == "axial_tension":
+        yield from _tension(p, resistance)
+    elif key == "axial_compression":
+        yield from _compression(p, resistance)
+    elif moment:
+        yield from _flexion(p, key[-1], resistance)
+    elif key.startswith("shear_"):
+        yield from _shear(p, key[-1], resistance)
+    if utilization is None or not isfinite(utilization):
+        return
+    if demand is not None and resistance is not None:
+        sub = {"axial_tension": "t", "axial_compression": "c"}.get(key, key[-1])
+        symbol = "M" if moment else "V" if key.startswith("shear_") else "N"
+        formula = _fraction(rf"|{symbol}_{{{sub},Sd}}|", rf"{symbol}_{{{sub},Rd}}")
+        yield _step(
+            "Taxa de utilização",
+            r"\eta",
+            formula,
+            utilization,
+            substitution=_numeric_fraction(demand / scale, resistance),
+        )
+    elif key == "width_thickness" and p.get("bt_limit"):
+        bt = p["b_mm"] / p["t_mm"]
+        yield _step(
+            "Relação largura/espessura", r"b/t", "b/t", bt, substitution=_numeric_fraction(p["b_mm"], p["t_mm"])
+        )
+        yield _step(
+            "Taxa em relação ao limite",
+            r"\eta_{b/t}",
+            r"(b/t)/(b/t)_{lim}",
+            utilization,
+            substitution=_numeric_fraction(bt, p["bt_limit"]),
+        )
+    elif key == "slenderness" and p.get("KL1_mm") is not None and utilization > 0:
+        first, second = p["KL1_mm"] / p["r1_mm"], p["KL2_mm"] / p["r2_mm"]
+        yield _step(
+            "Esbeltez nos eixos principais",
+            r"\lambda",
+            r"\max(K_1L_1/r_1,K_2L_2/r_2)",
+            max(first, second),
+            substitution=rf"\max({_num(first)},{_num(second)})",
+        )
+        yield _step(
+            "Taxa em relação ao limite de compressão",
+            r"\eta_\lambda",
+            r"\lambda/\lambda_{lim}",
+            utilization,
+            substitution=_numeric_fraction(max(first, second), p["compression_limit"]),
+        )
+    elif key == "moment_shear":
+        yield from _moment_shear(p, utilization)
+    elif key in {"flexao_obliqua", "flexotracao", "flexocompressao"} and utilization > 0:
+        yield from _interaction(p, utilization, key != "flexao_obliqua")

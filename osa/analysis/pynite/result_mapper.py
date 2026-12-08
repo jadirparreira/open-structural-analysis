@@ -1,5 +1,7 @@
 """Conversão de resultados do PyNite para entidades do domínio."""
 
+from math import cos, radians, sin
+
 import numpy as np
 
 from osa.analysis.plate_postprocessing import enrich_plate_result
@@ -30,6 +32,7 @@ class ResultMapper:
             length = float(first.L()) / (first_end - first_start)
             positions = np.linspace(0.0, length, 21)
             samples = []
+            angle = radians(getattr(source, "_osa_principal_offsets", {}).get(name, 0.0))
             for position in positions:
                 ratio = float(position) / length
                 segment_name, start_ratio, end_ratio = segments[-1]
@@ -40,6 +43,13 @@ class ResultMapper:
                 segment = source.members[segment_name]
                 local_position = max(0.0, min(float(segment.L()), (ratio - start_ratio) / (end_ratio - start_ratio) * float(segment.L())))
                 sample = self._member_sample(segment, local_position, load_reference)
+                if angle:
+                    c, s = cos(angle), sin(angle)
+                    vy, vz = sample["shear_y"], sample["shear_z"]
+                    sample["shear_y"], sample["shear_z"] = c*vy-s*vz, s*vy+c*vz
+                    # PyNite reverses the sign of My relative to the local end forces.
+                    my, mz = -sample["moment_y"], sample["moment_z"]
+                    sample["moment_y"], sample["moment_z"] = -c*my+s*mz, s*my+c*mz
                 # The solver member is only one finite-element segment. Keep
                 # x in the original member's coordinate system so the result
                 # renderer spans the full user-visible bar.

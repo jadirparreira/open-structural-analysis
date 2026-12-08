@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+from math import cos, radians, sin
+
 import numpy as np
 
 from osa.domain import StructuralModel
+
+
+def _principal_components(target, member, direction):
+    angle = radians(getattr(target, "_osa_principal_offsets", {}).get(member, 0.0))
+    if not angle or direction[-1] not in "yz":
+        return ((direction, 1.0),)
+    c, s = cos(angle), sin(angle)
+    prefix = direction[:-1]
+    return ((prefix + "y", c), (prefix + "z", -s)) if direction[-1] == "y" else (
+        (prefix + "y", s), (prefix + "z", c),
+    )
 
 
 class LoadCaseBuilder:
@@ -81,10 +94,11 @@ class LoadCaseBuilder:
                 for segment_name, start_ratio, end_ratio in segments:
                     start_value = initial + (final - initial) * start_ratio
                     end_value = initial + (final - initial) * end_ratio
-                    target.add_member_dist_load(
-                        segment_name, direction, start_value, end_value, case=action.load_case,
-                        self_weight=kind == "member_distributed_force_selfweight_Z",
-                    )
+                    for component, multiplier in _principal_components(target, action.target, direction):
+                        target.add_member_dist_load(
+                            segment_name, component, start_value * multiplier, end_value * multiplier,
+                            case=action.load_case, self_weight=kind == "member_distributed_force_selfweight_Z",
+                        )
             else:
                 target.add_member_dist_load(
                     action.target, direction, initial, final, case=action.load_case,
@@ -288,10 +302,11 @@ class LoadCaseBuilder:
             for segment_name, start_ratio, end_ratio in segments:
                 start_position, end_position = start_ratio * length, end_ratio * length
                 if start_position - 1e-10 <= global_position <= end_position + 1e-10:
-                    target.add_member_pt_load(
-                        segment_name, direction, density * segment_length,
-                        global_position - start_position, action.load_case,
-                    )
+                    for component, multiplier in _principal_components(target, action.target, direction):
+                        target.add_member_pt_load(
+                            segment_name, component, density * segment_length * multiplier,
+                            global_position - start_position, action.load_case,
+                        )
                     applied = True
                     break
             if not applied:

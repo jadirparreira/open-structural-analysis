@@ -282,6 +282,24 @@ def _z(parameters: Mapping[str, float], density_kg_m3: float) -> SectionProperti
     return _properties_from_rectangles(rectangles, j, density_kg_m3)
 
 
+def _z90(parameters: Mapping[str, float], density_kg_m3: float) -> SectionProperties:
+    from .geometry import section_shape
+
+    d, bf, c, t = (_positive(parameters, key) for key in ("d", "bf", "c", "t"))
+    points = section_shape("Z90 Formado", dict(parameters), arc_steps=24).loops[0]
+    area, cy, cz, iy, iz, _ = polygon_properties(points)
+    iyz = sum((x*z2-x2*z)*(2*x*z+x*z2+x2*z+2*x2*z2)
+              for (x,z),(x2,z2) in zip(points, points[1:]+points[:1])) / 24
+    mean = (iy+iz)/2
+    spread = hypot((iy-iz)/2, iyz)
+    mid_radius = float(parameters.get("ri", t))+t/2
+    length = d+2*bf+2*c-4*t-4*(2-pi/2)*mid_radius
+    return SectionProperties(
+        area,cy,cz,iy,iz,iyz,mean+spread,mean-spread,
+        degrees(.5*atan2(-2*iyz,iy-iz)),length*t**3/3,area*1e-6*density_kg_m3,
+    )
+
+
 def _cartola(parameters: Mapping[str, float], density_kg_m3: float) -> SectionProperties:
     d = _positive(parameters, "d")
     bf = _positive(parameters, "bf")
@@ -600,6 +618,7 @@ def calculate_section_properties(
         "U Formado": _u_formed,
         "C Formado": _u_stiffened,
         "Z Formado": _z,
+        "Z90 Formado": _z90,
         "L Formado": _l_formed,
         "Cartola Formado": _cartola,
         "Tubular Circular": _tubular_circular,

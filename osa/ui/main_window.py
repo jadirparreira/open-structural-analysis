@@ -1,5 +1,6 @@
 """Janela principal e composição dos componentes visuais."""
 import copy
+import logging
 import math
 import shutil
 import threading
@@ -127,6 +128,9 @@ class _ProjectLoadingDialog(QDialog):
         """Keep the modal loading state visible until the load finishes."""
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 class MainWindow(QMainWindow):
     mcp_model_changed = Signal()
     mcp_view_changed = Signal(str, bool)
@@ -161,8 +165,11 @@ class MainWindow(QMainWindow):
         self.analysis_service = AnalysisService(self.model, PyniteAdapter())
         self._analysis_thread: QThread | None = None
         self._analysis_worker: AnalysisWorker | None = None
-        self._verification_thread: QThread | None = None
-        self._verification_worker: VerificationWorker | None = None
+        self._verification_thread: VerificationWorker | None = None
+        self._verification_timer = QTimer(self)
+        self._verification_timer.setInterval(30)
+        self._verification_timer.timeout.connect(self._collect_verification_result)
+        self._close_after_verification = False
         self._verification_scope_names: tuple[str, ...] | None = None
         self._verification_revision: int | None = None
         self._verification_group_revision: int | None = None
@@ -768,11 +775,11 @@ class MainWindow(QMainWindow):
             for property_name, _value in member.calculation_property_overrides:
                 self.model.update_bar_calculation_property(name, property_name, None)
 
-    def _verify_calculator_profile(self, member_names: tuple[str, ...]) -> None:
-        self._start_verification(member_names, show_panel=False)
+    def _verify_calculator_profile(self, member_names: tuple[str, ...], method: str = "MRD") -> None:
+        self._start_verification(member_names, show_panel=False, formed_method=method)
 
     def _start_verification(
-        self, member_names: tuple[str, ...] | None = None, *, show_panel: bool = True,
+        self, member_names: tuple[str, ...] | None = None, *, show_panel: bool = True, formed_method: str = "MRD",
     ) -> None:
         """Run checks using a private snapshot of the current model."""
         if self._verification_is_running():
@@ -797,6 +804,7 @@ class MainWindow(QMainWindow):
         try:
             snapshot = copy.deepcopy(self.model)
         except Exception as error:  # noqa: BLE001
+            _LOGGER.exception("Falha ao preparar o modelo para a verificação.")
             self._verification_scope_names = None
             self._verification_revision = None
             self._verification_group_revision = None
@@ -807,21 +815,34 @@ class MainWindow(QMainWindow):
             return
         finally:
             self.model._restraint_lengths_cache = restraint_cache
-        thread = QThread(self)
-        worker = VerificationWorker(snapshot, member_names)
-        worker.moveToThread(thread)
-        thread.started.connect(worker.run)
+        worker = VerificationWorker(snapshot, member_names, formed_method=formed_method)
         self._verification_scope_names = member_names
-        worker.finished.connect(self._verification_finished)
-        worker.failed.connect(self._verification_failed)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._verification_thread_finished)
-        self._verification_thread = thread
-        self._verification_worker = worker
-        thread.start()
+        self._verification_thread = worker
+        try:
+            worker.start()
+        except RuntimeError as error:
+            _LOGGER.exception("Falha ao iniciar a verificação do modelo.")
+            self._verification_failed(str(error))
+            self._verification_thread_finished()
+            return
+        self._verification_timer.start()
 
+    @Slot()
+    def _collect_verification_result(self) -> None:
+        worker = self._verification_thread
+        if worker is None or worker.is_alive():
+            return
+        self._verification_timer.stop()
+        worker.join()
+        try:
+            if worker.payload is not None:
+                self._verification_finished(worker.payload)
+            else:
+                self._verification_failed(worker.error or "O cálculo encerrou sem resultados.")
+        finally:
+            self._verification_thread_finished()
+
+    @Slot(object)
     def _verification_finished(self, payload: object) -> None:
         member_names = self._verification_scope_names
         current_result_ids = tuple(id(result) for result in self.model.analysis_results)
@@ -839,9 +860,18 @@ class MainWindow(QMainWindow):
         else:
             self.model.verification_results.update(payload["results"])
         self.model.view_revision += 1
-        self.refresh_scene()
-        self.scene.refresh_utilization_thermometer()
-        self.refresh_selected_property_panel(self.palette.active_group)
+        # The result affects the colors and calculator, while the structure
+        # itself is unchanged. Avoid a second OpenGL render at completion.
+        if not self._close_after_verification:
+            try:
+                self.scene.refresh_utilization_thermometer()
+                self.refresh_selected_property_panel(self.palette.active_group)
+                if self.verification_calculator.isVisible():
+                    self.verification_calculator.refresh()
+            except Exception:
+                _LOGGER.exception("Falha ao atualizar a interface após a verificação do modelo.")
+                self._verification_failed("Os resultados foram calculados, mas a interface não foi atualizada.")
+                return
         self.verification_panel.succeed(payload["summary"])
         action = "Verificar barra" if member_names is not None else "Verificar modelo"
         self.history.append(
@@ -849,17 +879,16 @@ class MainWindow(QMainWindow):
             f"<span style='color:#57606a'>({payload['summary']['with_routine']} elemento(s) verificado(s))</span>"
         )
 
+    @Slot(str)
     def _verification_failed(self, message: str) -> None:
         self.verification_panel.fail(message)
         if self.verification_calculator.isVisible() and not self.verification_panel.isVisible():
-            notice = self.verification_calculator.verifications.notice
-            notice.setText(f"Não foi possível concluir a verificação: {message}")
-            notice.show()
+            self.verification_panel.show()
+            self.verification_panel.reposition()
             self.history.append(f"> <b>Verificar perfil</b> {escape(message)}")
 
+    @Slot()
     def _verification_thread_finished(self) -> None:
-        thread = self._verification_thread
-        self._verification_worker = None
         self._verification_thread = None
         self._verification_scope_names = None
         self._verification_revision = None
@@ -867,8 +896,9 @@ class MainWindow(QMainWindow):
         self._verification_properties_revision = None
         self._verification_restraint_angle_degrees = None
         self._verification_result_ids = None
-        if thread is not None:
-            thread.deleteLater()
+        if self._close_after_verification:
+            self._close_after_verification = False
+            QTimer.singleShot(0, self.close)
 
     def _analysis_finished(self, results: object) -> None:
         if self._analysis_revision != self.model.revision:
@@ -8520,6 +8550,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self._project_loading_path is not None or self._project_load_thread is not None:
+            event.ignore()
+            return
+        if self._verification_is_running():
+            self._close_after_verification = True
+            self.verification_panel.status.setText("Aguardando o fim da verificação para fechar…")
+            self.verification_panel.show()
             event.ignore()
             return
         if self._confirm_pending_changes():

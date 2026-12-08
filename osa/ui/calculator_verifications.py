@@ -1,6 +1,7 @@
 """Collapsible rolled-section checks backed by existing memorial calculations."""
 
 from collections import OrderedDict
+from concurrent.futures import Future
 from html import escape
 from math import isfinite
 from threading import Event, Lock
@@ -9,13 +10,11 @@ from typing import ClassVar
 from PySide6.QtCore import (
     QByteArray,
     QEvent,
-    QObject,
     QRunnable,
     Qt,
     QThreadPool,
     QTimer,
     Signal,
-    Slot,
 )
 from PySide6.QtGui import QTextBlockFormat, QTextCharFormat
 from PySide6.QtWidgets import (
@@ -31,9 +30,12 @@ from PySide6.QtWidgets import (
 )
 
 from osa.memorial_data import calculation_memory
+from osa.verification.cold_formed import CHECKS as FORMED_CHECKS, METHODS, RULES as FORMED_RULES
+from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
 from osa.verification.elements import verification_elements
 
 from .calculation_memorial_dialog import CalculationMemorialDialog
+from .calculator_selectors import CalculatorSelector
 from .math_equations import EQUATION_OBJECT_TYPE, EQUATION_SVG_PROPERTY, SvgEquationObject
 
 _DETAIL_CACHE_LIMIT = 32
@@ -76,26 +78,18 @@ def _render_panel(memory, key, width):
         return f"<p>Detalhamento indisponível: {escape(str(error))}</p>", {}
 
 
-class _RenderSignals(QObject):
-    ready = Signal(int, object, str, object)
-
-
-class _PrewarmSignals(QObject):
-    finished = Signal(object, object)
-
-
 class _RenderTask(QRunnable):
-    def __init__(self, generation, memory, key, width, context):
+    def __init__(self, memory, key, width, context, completion):
         super().__init__()
-        self.generation, self.memory, self.key, self.width, self.context = generation, memory, key, width, context
-        self.signals = _RenderSignals()
+        self.memory, self.key, self.width, self.context = memory, key, width, context
+        self.completion = completion
 
     def run(self):
         content = _cached_panel(self.context, self.key, self.width)
         if content is None:
             content = _render_panel(self.memory, self.key, self.width)
             _store_panel(self.context, self.key, self.width, content)
-        self.signals.ready.emit(self.generation, self.context, *content)
+        self.completion.set_result(content)
 
 
 class _PrewarmTask(QRunnable):
@@ -103,7 +97,6 @@ class _PrewarmTask(QRunnable):
         super().__init__()
         self.context, self.memory, self.keys, self.width = context, memory, keys, width
         self.cancelled = cancelled
-        self.signals = _PrewarmSignals()
 
     def run(self):
         for key in self.keys:
@@ -112,7 +105,6 @@ class _PrewarmTask(QRunnable):
             if _cached_panel(self.context, key, self.width) is not None:
                 continue
             _store_panel(self.context, key, self.width, _render_panel(self.memory, key, self.width))
-        self.signals.finished.emit(self.context, self.cancelled)
 
 
 class _VerificationDetails(QTextBrowser):
@@ -134,7 +126,10 @@ class _VerificationDetails(QTextBrowser):
         self._key = ""
         self._cache_context = ()
         self._generation = 0
-        self._jobs = {}
+        self._pending_render = None
+        self._result_timer = QTimer(self)
+        self._result_timer.setInterval(20)
+        self._result_timer.timeout.connect(self._collect_render)
         self._rendered_width = -1
         self.ready = False
         self._timer = QTimer(self)
@@ -173,14 +168,23 @@ class _VerificationDetails(QTextBrowser):
         if content is not None:
             self._apply_render(self._generation, self._cache_context, *content)
             return
-        job = _RenderTask(self._generation, self._memory, self._key, equation_width, self._cache_context)
-        self._jobs[self._generation] = job
-        job.signals.ready.connect(self._apply_render, Qt.ConnectionType.QueuedConnection)
-        QThreadPool.globalInstance().start(job, 1)
+        completion = Future()
+        self._pending_render = self._generation, self._cache_context, completion
+        QThreadPool.globalInstance().start(
+            _RenderTask(self._memory, self._key, equation_width, self._cache_context, completion), 1,
+        )
+        self._result_timer.start()
 
-    @Slot(int, object, str, object)
+    def _collect_render(self):
+        if self._pending_render is None:
+            return
+        generation, context, completion = self._pending_render
+        if completion.done():
+            self._result_timer.stop()
+            self._pending_render = None
+            self._apply_render(generation, context, *completion.result())
+
     def _apply_render(self, generation, cache_context, html, equations):
-        self._jobs.pop(generation, None)
         if generation != self._generation:
             return
         document = self.document()
@@ -259,7 +263,7 @@ class _CheckAccordion(QFrame):
         label.setObjectName("calculatorCheckTitle")
         label.setWordWrap(False)
         top.addWidget(label)
-        clause = QLabel(reference)
+        clause = self.clause = QLabel(reference)
         clause.setObjectName("calculatorCheckReference")
         top.addWidget(clause)
         top.addStretch()
@@ -396,11 +400,11 @@ class _CheckAccordion(QFrame):
 
 
 class CalculatorVerifications(QFrame):
-    verify_requested = Signal(tuple)
+    verify_requested = Signal(tuple, str)
     _FAMILIES: ClassVar[frozenset] = frozenset({
         "W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado",
         "Barra Circular", "Barra Quadrada", "Barra Retangular",
-    })
+    }) | FORMED_FAMILIES
     _CHECKS: ClassVar[tuple] = (
         ("axial_tension", "Tração axial", "5.2"),
         ("axial_compression", "Compressão axial", "5.3"),
@@ -414,6 +418,11 @@ class CalculatorVerifications(QFrame):
         ("slenderness", "Limitação do índice de esbeltez", "5.2.8 / 5.3.7"),
     )
 
+    _EXTRA_CHECKS: ClassVar[tuple] = tuple(
+        (key, label, clause) for key, label, clause, _ in FORMED_CHECKS
+        if key in {"moment_shear", "width_thickness"}
+    )
+
     def __init__(self, model, parent=None):
         super().__init__(parent)
         self.model = model
@@ -423,7 +432,6 @@ class CalculatorVerifications(QFrame):
         self._prewarm_order = ()
         self._can_prewarm = False
         self._prewarm_cancel = None
-        self._prewarm_task = None
         self._prewarm_widget_width = -1
         self._prewarm_timer = QTimer(self)
         self._prewarm_timer.setSingleShot(True)
@@ -447,17 +455,28 @@ class CalculatorVerifications(QFrame):
         title.setObjectName("propertyTitle")
         heading.addWidget(title)
         heading.addStretch()
+        self.method_selector = CalculatorSelector(self)
+        self.method_selector.setAccessibleName("Método de verificação")
+        for code, name in METHODS.items():
+            self.method_selector.addItem(f"{code} · {name}", code)
+        self.method_selector.setCurrentIndex(self.method_selector.findData("MRD"))
+        self.method_selector.setStyleSheet(
+            "QComboBox { min-height: 30px; padding: 0 10px; border: 1px solid #d0d7de; "
+            "border-radius: 6px; background: #ffffff; color: #57606a; }"
+            "QComboBox::drop-down { width: 0; border: 0; }"
+            "QComboBox::down-arrow { image: none; }"
+        )
+        heading.addWidget(self.method_selector)
         self.verify_button = QPushButton("Verificar perfil")
         self.verify_button.setObjectName("primaryButton")
         self.verify_button.setAccessibleName("Verificar perfil selecionado")
-        self.verify_button.clicked.connect(lambda: self.verify_requested.emit(self._names))
+        self.verify_button.clicked.connect(lambda: self.verify_requested.emit(
+            self._names, self.method_selector.currentData() if not self.method_selector.isHidden() else "MRD",
+        ))
         heading.addWidget(self.verify_button)
         layout.addLayout(heading)
-        self.notice = QLabel()
-        self.notice.setWordWrap(True)
-        layout.addWidget(self.notice)
         self.accordions = {}
-        for key, name, reference in self._CHECKS:
+        for key, name, reference in self._CHECKS + self._EXTRA_CHECKS:
             accordion = _CheckAccordion(key, name, reference, self)
             self.accordions[key] = accordion
             layout.addWidget(accordion)
@@ -486,35 +505,31 @@ class CalculatorVerifications(QFrame):
             self._prewarm_cancel.set()
         self._token = token
         members = [self.model.bars[name] for name in self._names]
+        formed = bool(members) and all(member.section in FORMED_FAMILIES for member in members)
+        self.method_selector.setVisible(formed)
+        if formed and getattr(self.model, "_analysis_results_outdated", False):
+            current = False
         supported = bool(members) and all(member.section in self._FAMILIES for member in members)
         self.verify_button.setEnabled(supported and current)
-        if not members:
-            notice = "Selecione uma barra ou grupo de barras."
-        elif not supported:
-            notice = "Ainda não há verificações disponíveis para este perfil."
-        elif not current:
-            notice = "Execute a análise do modelo para disponibilizar as verificações."
-        else:
-            # Scope warnings belong in the calculation memorial; keep the
-            # verification panel focused on the checks implemented here.
-            notice = ""
-        self.notice.setText(notice)
-        self.notice.setVisible(bool(notice))
         try:
             memory = calculation_memory(self.model, self._names) if supported else {}
         except (KeyError, TypeError, ValueError, ZeroDivisionError):
             memory = {"profile_type": members[0].section if members else ""}
         if not current:
             memory = {**memory, "verification_summary": {}}
-            for key, _title, _reference in self._CHECKS:
-                if key != "slenderness":
+            for key, _title, _reference in self._CHECKS + self._EXTRA_CHECKS:
+                if formed or key != "slenderness":
                     memory[key] = {}
             summary = {}
         checks = summary.get("checks") or {}
         prewarm_priority = {}
+        original_clauses = {key: clause for key, _, clause in self._CHECKS}
         for key, accordion in self.accordions.items():
-            accordion.setVisible(supported)
+            accordion.setVisible(supported and (formed or key in original_clauses))
+            accordion.clause.setText(FORMED_RULES[key][1] if formed else original_clauses.get(key, ""))
             result = (summary.get("slenderness_summary") or checks.get(key) or {}) if key == "slenderness" else checks.get(key) or {}
+            if formed and result.get("clause"):
+                accordion.clause.setText(result["clause"])
             utilization = result.get("utilization")
             accordion.update_result(memory, result, token)
             prewarm_priority[key] = (
@@ -549,13 +564,11 @@ class CalculatorVerifications(QFrame):
         task = _PrewarmTask(
             self._token, self._prewarm_memory, self._prewarm_order, equation_width, cancelled,
         )
-        task.signals.finished.connect(self._prewarm_finished, Qt.ConnectionType.QueuedConnection)
         self._prewarm_cancel = cancelled
-        self._prewarm_task = task
         QThreadPool.globalInstance().start(task, -1)
 
-    @Slot(object, object)
-    def _prewarm_finished(self, context, cancelled):
-        if self._prewarm_cancel is cancelled:
-            self._prewarm_task = None
-            self._prewarm_cancel = None
+    def hideEvent(self, event):
+        self._prewarm_timer.stop()
+        if self._prewarm_cancel is not None:
+            self._prewarm_cancel.set()
+        super().hideEvent(event)

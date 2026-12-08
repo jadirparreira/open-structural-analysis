@@ -2514,13 +2514,25 @@ class StructuralModel:
             "Ly": (0.0, math.inf), "Lz": (0.0, math.inf),
             "Lt": (0.0, math.inf), "Lb": (0.0, math.inf),
             "Ct": (0.0, 1.0), "Cb": (1.0, math.inf),
+            "a_web": (0.0, math.inf), "An0": (0.0, math.inf), "CtAn": (0.0, math.inf),
+            "ri_formed": (0.0, math.inf),
+            "F_mesa": (-1.0, 1.0), "F_vao": (0.0, 10.0), "F_relacao": (0.0, math.inf),
         }
         if property_name not in limits:
             raise ValueError("Propriedade de cálculo desconhecida.")
         minimum, maximum = limits[property_name]
-        if property_name == "Cb":
+        if property_name == "F_mesa":
+            if value not in (-1., 1.):
+                raise ValueError("Selecione a mesa superior ou inferior.")
+        elif property_name == "F_vao":
+            if not 0 < value < 10:
+                raise ValueError("O vão do Anexo F deve ser inferior a 10 m.")
+        elif property_name == "Cb":
             if value < minimum:
                 raise ValueError("Cb deve ser maior ou igual a 1,0.")
+        elif property_name == "ri_formed":
+            if value < minimum:
+                raise ValueError("O raio interno de dobra deve ser maior ou igual a zero.")
         elif value <= minimum or value > maximum:
             if property_name == "Ct":
                 raise ValueError("Ct deve ser maior que zero e no máximo 1,0.")
@@ -2533,14 +2545,14 @@ class StructuralModel:
         """Set or clear one design-check override without invalidating analysis."""
         if name not in self.bars:
             raise EntityNotFoundError(f"Barra '{name}' não encontrado.")
-        if property_name not in {"Ly", "Lz", "Lt", "Lb", "Ct", "Cb"}:
+        if property_name not in {"Ly", "Lz", "Lt", "Lb", "Ct", "Cb", "a_web", "An0", "CtAn", "ri_formed", "F_mesa", "F_vao", "F_relacao"}:
             raise ValueError("Propriedade de cálculo desconhecida.")
         overrides = dict(self.bars[name].calculation_property_overrides)
         if value is None:
             overrides.pop(property_name, None)
         else:
             overrides[property_name] = self._calculation_property_value(property_name, value)
-        ordered = tuple((key, overrides[key]) for key in ("Ly", "Lz", "Lt", "Lb", "Ct", "Cb")
+        ordered = tuple((key, overrides[key]) for key in ("Ly", "Lz", "Lt", "Lb", "Ct", "Cb", "a_web", "An0", "CtAn", "ri_formed", "F_mesa", "F_vao", "F_relacao")
                         if key in overrides)
         if ordered == self.bars[name].calculation_property_overrides:
             return self.bars[name]

@@ -357,6 +357,16 @@ def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
         if set(element.member_names) == set(group_members)
     ), None)
     checks = (selected_result or {}).get("checks", {})
+    from osa.verification.cold_formed_buckling import FAMILIES
+
+    if profile_type in FAMILIES:
+        return {
+            "profile_type": profile_type, "element_name": element_name,
+            "verification_summary": selected_result or {},
+            "geometric_parameters": {key+"_cm": value*100 for key,value in
+                                      (selected_result or {}).get("lengths_m", {}).items()},
+            **checks,
+        }
     compression_parameters = (checks.get("axial_compression") or {}).get("parameters") or {}
     results = getattr(model, "analysis_results", ())
     compression_parameters = (

@@ -4,8 +4,10 @@ from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
 
 from osa.verification.cb_display import calculator_cb
+from osa.verification.cold_formed_buckling import FAMILIES
 
 from .calculator_cb_dialog import CalculatorCbDialog
+from .calculator_panel_restraint import CalculatorPanelRestraint
 from .calculator_section_properties import CalculatorSectionProperties
 from .calculator_selectors import CalculatorSelector
 from .palettes import PaletteTooltip
@@ -65,6 +67,8 @@ class _PropertiesBlock(QFrame):
 
 
 class CalculatorComplementaryParameters(_PropertiesBlock):
+    parameters_changed = Signal()
+
     def __init__(self, model, parent=None):
         super().__init__(model, "Parâmetros complementares", parent)
         self._add_field("Cb", "C<sub>b</sub>", "Fator de modificação para flambagem lateral com torção", "", 0)
@@ -75,13 +79,41 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
         self.cb_button.setStyleSheet("QToolButton { border: 0; color: #57606a; padding: 3px 8px; }")
         self.boxes["Cb"].layout().addWidget(self.cb_button)
         self.cb_button.clicked.connect(self._show_cb)
+        self.panel_button = QToolButton(self)
+        self.panel_button.setText("Anexo F…")
+        self.panel_button.setToolTip("Configurar painel conectado à mesa tracionada")
+        self.panel_button.clicked.connect(self._edit_panel)
+        self.grid.addWidget(self.panel_button, 0, 1)
         self.configure_for(())
 
     def configure_for(self, member_names):
         names = tuple(name for name in member_names if name in self.model.bars)
+        self._names = names
+        self.panel_button.setVisible(bool(names) and all(
+            self.model.bars[name].section in {"C Formado", "Z90 Formado"} for name in names
+        ))
+        if names and all(self.model.bars[name].section in FAMILIES for name in names):
+            values = [dict(self.model.bars[name].calculation_property_overrides).get("Cb", 1.) for name in names]
+            self.fields["Cb"].setText(self._uniform(values))
+            self.cb_button.setEnabled(False)
+            self.cb_button.setToolTip("Cb da NBR 14762. Ajuste em Propriedades de Cálculo.")
+            return
+        self.cb_button.setToolTip("Mostrar cálculo de Cb")
         self._cb_data = calculator_cb(self.model, names)
         self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))
         self.cb_button.setEnabled(bool(names))
+
+    def _edit_panel(self):
+        current = [dict(self.model.bars[name].calculation_property_overrides) for name in self._names]
+        saved = {key: current[0][key] for key in ("F_mesa", "F_vao", "F_relacao")
+                 if key in current[0] and all(values.get(key) == current[0][key] for values in current)}
+        dialog = CalculatorPanelRestraint(saved, self.window())
+        if not dialog.exec():
+            return
+        for name in self._names:
+            for key, value in dialog.values().items():
+                self.model.update_bar_calculation_property(name, key, value)
+        self.parameters_changed.emit()
 
     def _show_cb(self):
         window = self.window()

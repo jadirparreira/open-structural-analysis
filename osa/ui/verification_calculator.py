@@ -140,7 +140,7 @@ class ProfileSectionPreview(QWidget):
             return (offset_y, coordinate - centroid_z)
         # A Z section is point-symmetric, so its shear center coincides with
         # its centroid even though it has no mirror axis.
-        if family == "Z Formado":
+        if family in {"Z Formado", "Z90 Formado"}:
             return (0.0, 0.0)
         return None
 
@@ -265,7 +265,7 @@ class _ElementItemDelegate(QStyledItemDelegate):
 
 class VerificationCalculator(QWidget):
     verify_model_requested = Signal()
-    verify_profile_requested = Signal(tuple)
+    verify_profile_requested = Signal(tuple, str)
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
@@ -414,6 +414,7 @@ class VerificationCalculator(QWidget):
         self.member_lengths = CalculatorMemberLengths(self.model, self.content_frame)
         content_layout.addWidget(self.member_lengths)
         self.complementary_parameters = CalculatorComplementaryParameters(self.model, panels)
+        self.complementary_parameters.parameters_changed.connect(self._refresh_edited_element)
         content_layout.addWidget(self.complementary_parameters)
         self.material_properties = CalculatorMaterial(self.model, panels)
         self.material_properties.material_changed.connect(self._material_selected)
@@ -499,7 +500,7 @@ class VerificationCalculator(QWidget):
         if kind is not None:
             return kind == "Aço"
         steel_sections = set(SECTION_PROFILE_OPTIONS) | {
-            "U Formado", "C Formado", "Z Formado", "L Formado", "Cartola Formado",
+            "U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado",
             "Tubular Circular", "Tubular Quadrado", "Tubular Retangular",
             "Barra Circular", "Barra Quadrada", "Barra Retangular",
         }

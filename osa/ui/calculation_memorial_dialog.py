@@ -149,6 +149,9 @@ class CalculationMemorialDialog(QDialog):
         equation_latex: dict[str, str] | None = None,
         verification_sections: dict[str, str] | None = None,
     ) -> str:
+        from osa.verification.cold_formed import CHECKS, METHODS
+        from osa.verification.cold_formed_buckling import FAMILIES
+
         equation_objects = equation_objects if equation_objects is not None else {}
         equation_latex = equation_latex if equation_latex is not None else {}
 
@@ -617,6 +620,21 @@ class CalculationMemorialDialog(QDialog):
                 )
             return "".join(rendered)
 
+        if memory.get("profile_type") in FAMILIES:
+            rows = {
+                key: CalculationMemorialDialog._formed_section(memory, key, spaced_equations)
+                for key, *_ in CHECKS if verification_sections is None or key in memory
+            }
+            if verification_sections is not None:
+                verification_sections.update(rows)
+            summary = memory.get("verification_summary") or {}
+            method = summary.get("method", "")
+            label = f" · {method} · {METHODS[method]}" if method in METHODS else ""
+            heading = f"<h2>ABNT NBR 14762:2010{label}</h2>"
+            heading += f"<p>{escape(memory.get('profile_type', ''))}</p>"
+            if summary.get("detail"):
+                heading += f"<p>{escape(summary['detail'])}</p>"
+            return heading + "".join(rows.values())
         slenderness_content = ""
         if memory.get("profile_type") in {"W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado"}:
             slenderness_status = slenderness_summary.get("status")
@@ -2561,16 +2579,52 @@ class CalculationMemorialDialog(QDialog):
         )
 
     @staticmethod
+    def _formed_section(memory, key, render_equations):
+        from osa.verification.cold_formed import RULES
+
+        from .formed_equations import equations_for
+
+        title, clause, resistance = RULES[key]
+        item = memory.get(key) or {}
+        parameters = item.get("parameters") or {}
+        reference = item.get("clause", clause)
+        parts = [f"<p><b>{escape(title)} · {escape(reference)}</b></p>"]
+        if parameters.get("fallback"):
+            parts.append(f"<p>MRD aplicado nesta verificação: {escape(parameters['fallback'])}.</p>")
+        if item.get("detail"):
+            parts.append(f"<p>{escape(item['detail'])}</p>")
+        if key == "flexion_y":
+            for note in (memory.get("verification_summary") or {}).get("notes", ()):
+                parts.append(f"<p>{escape(note)}</p>")
+        if item.get("critical_combination") and item.get("status") != "not_applicable":
+            parts.append(f"<p>Combinação: {escape(item['critical_combination'])}</p>")
+        for label, latex, fallback in equations_for(key, item, resistance):
+            symbol = latex.split(" = ", 1)[0]
+            parts.append(render_equations(
+                (latex,), fallback, names={symbol: label}, references={symbol: reference},
+            ))
+        return "".join(parts)
+
+    @staticmethod
     def render_verification_section(memory: dict, key: str, width: float) -> tuple[str, dict[str, bytes]]:
         """Reuse one memorial calculation block without rendering unrelated equations."""
-        reduced = dict(memory)
-        keys = (
-            "axial_tension", "axial_compression", "flexion_y", "flexion_z",
-            "shear_y", "shear_z", "flexao_obliqua", "flexotracao", "flexocompressao",
-        )
-        for other in keys:
-            if other != key:
-                reduced[other] = {}
+        from osa.verification.cold_formed_buckling import FAMILIES
+
+        if memory.get("profile_type") in FAMILIES:
+            reduced = {
+                "profile_type": memory["profile_type"],
+                "verification_summary": memory.get("verification_summary"),
+                key: memory.get(key),
+            }
+        else:
+            reduced = dict(memory)
+            keys = (
+                "axial_tension", "axial_compression", "flexion_y", "flexion_z",
+                "shear_y", "shear_z", "flexao_obliqua", "flexotracao", "flexocompressao",
+            )
+            for other in keys:
+                if other != key:
+                    reduced[other] = {}
         summary = dict(reduced.get("verification_summary") or {})
         if key != "slenderness":
             summary["slenderness_summary"] = {}

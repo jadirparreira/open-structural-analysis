@@ -557,6 +557,14 @@ class ProjectSerializer:
             if isinstance(stored_verifications, dict) and data.get("analysis_axes") == ANALYSIS_AXES
             and not migrated_concrete else {}
         )
+        # Older formed-section results included rupture at the connection.
+        # Keep the structural analysis and invalidate only those design results.
+        for key, summary in tuple(model.verification_results.items()):
+            if not isinstance(summary, dict) or summary.get("standard") != "NBR 14762:2010":
+                continue
+            tension = (summary.get("checks") or {}).get("axial_tension") or {}
+            if "Nt_ligacao_kn" in (tension.get("parameters") or {}):
+                del model.verification_results[key]
         model._analysis_results_outdated = False
         model.scene_views = candidate.scene_views
         model.scene_view_hidden_rigid_bars = candidate.scene_view_hidden_rigid_bars

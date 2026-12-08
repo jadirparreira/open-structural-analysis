@@ -1,6 +1,6 @@
 """Read-only section properties shared with the calculation memorial."""
 
-from math import isfinite
+from math import isfinite, sqrt
 from typing import ClassVar
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePol
 
 from osa.memorial_data import member_section_properties
 from osa.sections import calculate_section_properties
+from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES, section as formed_section
 
 from .calculator_selectors import CalculatorProfileSelector, CalculatorSelector
 from .common import SECTION_PROFILE_DATA, SECTION_PROFILE_OPTIONS
@@ -109,6 +110,7 @@ class CalculatorSectionProperties(QFrame):
         signature = (
             member.section, member.profile, member.section_geometry,
             member.section_mirrored, member.material_values,
+            dict(member.calculation_property_overrides).get("ri_formed") if member.section in FORMED_FAMILIES else None,
         ) if member else ()
         if signature == self._signature:
             return
@@ -134,7 +136,28 @@ class CalculatorSectionProperties(QFrame):
                 pass
         dimensions = self._DIMENSIONS
         family = member.section if member else ""
-        if family in {"W Laminado", "HP Laminado"} and all(key in values for key in ("d", "tf", "r")):
+        if family in FORMED_FAMILIES:
+            dimensions = self._DIMENSIONS[:2] + (
+                ("t", "t", "mm", "Espessura da chapa"),
+                ("ri", "r<sub>i</sub>", "mm", "Raio interno de dobra usado na verificação"),
+            )
+            if "c" in values:
+                dimensions += (("c", "D", "mm", "Comprimento do enrijecedor"),)
+            try:
+                radius = dict(member.calculation_property_overrides).get("ri_formed", stored.get("ri", stored["t"]))
+                sec = formed_section(family, tuple(sorted({**stored, "ri": radius}.items())), member.section_mirrored)
+                iy, iz = float(sec.inertia[1, 1]), float(sec.inertia[0, 0])
+                values.update(
+                    ri=radius, area=sec.area/100, Iy=iy/1e4, Iz=iz/1e4, It=sec.torsion/1e4,
+                    Wy=iy/float(abs(sec.fibres[:, 1]).max())/1000,
+                    Wz=iz/float(abs(sec.fibres[:, 0]).max())/1000,
+                    ry=sqrt(iy/sec.area)/10, rz=sqrt(iz/sec.area)/10,
+                    rt=sqrt((iy+iz)/sec.area+float(sec.shear_center@sec.shear_center))/10,
+                    Cw=sec.warping/1e6,
+                )
+            except (TypeError, ValueError, KeyError, ArithmeticError):
+                pass
+        elif family in {"W Laminado", "HP Laminado"} and all(key in values for key in ("d", "tf", "r")):
             values["d_prime"] = values["d"] - 2 * (values["tf"] + values["r"])
         elif family == "I Laminado":
             dimensions = dimensions[:4] + (
@@ -160,7 +183,8 @@ class CalculatorSectionProperties(QFrame):
                     dimensions += ((key, symbol, "mm", description),)
         properties = tuple(
             field for field in self._PROPERTIES
-            if field[0] != "Cw" or family not in {"L Laminado", "T Laminado"}
+            if (field[0] != "Cw" or family not in {"L Laminado", "T Laminado"})
+            and (family not in FORMED_FAMILIES or field[0] not in {"Zy", "Zz"})
         )
         fields = (*dimensions, *properties)
         if fields == self._field_layout:

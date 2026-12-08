@@ -175,6 +175,12 @@ SECTION_PARAMETRIC_SPECS = {
         ("bf", "Largura da aba", "mm"),
         ("t", "Espessura da chapa", "mm"),
     ),
+    "Z90 Formado": (
+        ("d", "Altura total da seção", "mm"),
+        ("bf", "Largura da aba", "mm"),
+        ("c", "Comprimento do enrijecedor", "mm"),
+        ("t", "Espessura da chapa", "mm"),
+    ),
     "L Formado": (
         ("d", "Altura da aba vertical", "mm"),
         ("bf", "Largura da aba horizontal", "mm"),

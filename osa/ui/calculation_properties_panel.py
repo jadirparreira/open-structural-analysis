@@ -6,6 +6,7 @@ from math import dist
 from typing import ClassVar
 
 from osa.memorial_data import calculation_memory
+from osa.verification.cold_formed_buckling import FAMILIES
 
 from .common import *
 
@@ -26,6 +27,9 @@ class CalculationPropertiesPanel(QFrame):
             "A NBR 8800:2024 determina Ct conforme a ligação e a transferência dos esforços "
             "(5.2.3 e 5.2.5)."
         ),
+        "ri_formed": "Raio interno de dobra usado na verificação. Vazio adota a espessura da chapa.",
+        "a_web": "Distância entre enrijecedores transversais de alma que atendem ao item 9.5 da NBR 14762.",
+        "An0": "Área líquida fora da ligação. Vazio usa a área bruta (seção sem furos).",
         "Cb": (
             "Fator de modificação da resistência à flambagem lateral com torção (FLT) "
             "para diagrama de momento não uniforme ao longo de Lb (NBR 8800:2024, "
@@ -40,6 +44,11 @@ class CalculationPropertiesPanel(QFrame):
         ("Lb", "L<sub>b</sub>", "m", 3, 0.001, 100_000.0),
         ("Ct", "C<sub>t</sub>", "", 3, 0.001, 1.0),
         ("Cb", "C<sub>b</sub>", "", 3, 1.0, 1.0e12),
+    )
+    _FORMED_FIELDS: ClassVar[tuple] = (
+        ("ri_formed", "r<sub>i</sub>", "mm", 2, -1., 1000.),
+        ("a_web", "a", "m", 3, .001, 100.),
+        ("An0", "A<sub>n0</sub>", "mm²", 2, .01, 1e7),
     )
     _CB_SECTIONS: ClassVar[frozenset[str]] = frozenset({
         "I Laminado", "W Laminado", "HP Laminado", "U Laminado",
@@ -68,6 +77,7 @@ class CalculationPropertiesPanel(QFrame):
         layout.addWidget(title)
 
         self._inputs: dict[str, QDoubleSpinBox] = {}
+        self._formed_inputs: dict[str, QDoubleSpinBox] = {}
         self._displayed_values: dict[str, float] = {}
         self._labels: dict[str, QLabel] = {}
         self._reset_buttons: dict[str, QToolButton] = {}
@@ -78,7 +88,7 @@ class CalculationPropertiesPanel(QFrame):
         fields_grid.setVerticalSpacing(10)
         fields_grid.setColumnStretch(0, 1)
         fields_grid.setColumnStretch(1, 1)
-        for index, (name, label_text, unit, decimals, minimum, maximum) in enumerate(self._FIELDS):
+        for index, (name, label_text, unit, decimals, minimum, maximum) in enumerate(self._FIELDS + self._FORMED_FIELDS):
             item = QWidget(self)
             item_layout = QVBoxLayout(item)
             item_layout.setContentsMargins(0, 0, 0, 0)
@@ -137,7 +147,14 @@ class CalculationPropertiesPanel(QFrame):
             self._unit_labels[name] = unit_label
             item_layout.addWidget(value_box)
             fields_grid.addWidget(item, index // 2, index % 2)
-            self._inputs[name] = spin
+            if name in {"a_web", "An0", "ri_formed"}:
+                self._formed_inputs[name] = spin
+                spin.setSpecialValueText("—")
+                if name != "ri_formed":
+                    spin.setMinimum(0.)
+                item.hide()
+            else:
+                self._inputs[name] = spin
         layout.addLayout(fields_grid)
         self.hide()
 
@@ -154,13 +171,11 @@ class CalculationPropertiesPanel(QFrame):
         }
         members = [self.window.model.bars[name] for name in self._member_names]
         sections = {member.section for member in members}
-        for name, _label, _unit, _decimals, _minimum, _maximum in self._FIELDS:
+        formed = bool(sections) and sections <= FAMILIES
+        for name, _label, _unit, _decimals, _minimum, _maximum in self._FIELDS + self._FORMED_FIELDS:
             values = [dict(member.calculation_property_overrides).get(name) for member in members]
             present = [value for value in values if value is not None]
-            uniform = bool(present) and len(present) == len(values) and all(
-                value == present[0] for value in present[1:]
-            )
-            spin = self._inputs[name]
+            spin = self._input(name)
             reset = self._reset_buttons[name]
             self._labels[name].setToolTip(self._TOOLTIPS[name])
             spin.setToolTip(self._TOOLTIPS[name])
@@ -172,6 +187,16 @@ class CalculationPropertiesPanel(QFrame):
             ) and (
                 name != "Lt" or sections <= self._LT_SECTIONS
             )
+            if name in {"a_web", "An0", "ri_formed", "Ct"}:
+                visible = formed if name != "Ct" else not formed
+                spin.parentWidget().parentWidget().setVisible(visible)
+                applicable = visible
+            elif formed:
+                applicable = True
+                tips = {"Cb": "Fator Cb para a flambagem lateral com torção pela NBR 14762. Padrão: 1,0."}
+                if name in tips:
+                    self._labels[name].setToolTip(tips[name])
+                    spin.setToolTip(tips[name])
             enabled = bool(members) and applicable
             spin.setEnabled(enabled)
             with QSignalBlocker(spin):
@@ -180,7 +205,12 @@ class CalculationPropertiesPanel(QFrame):
             reset.setVisible(bool(present))
             reset.setEnabled(enabled)
 
+    def _input(self, name):
+        return self._formed_inputs[name] if name in self._formed_inputs else self._inputs[name]
+
     def _initial_value(self, name: str) -> float:
+        if name in self._formed_inputs:
+            return self._formed_inputs[name].minimum()
         if name in {"Ct", "Cb"}:
             return 1.0
         if name in self._automatic_lengths_m:
@@ -193,7 +223,7 @@ class CalculationPropertiesPanel(QFrame):
         return max(0.001, sum(lengths))
 
     def _value_changed(self, name: str) -> None:
-        spin = self._inputs[name]
+        spin = self._input(name)
         if not spin.isEnabled():
             return
         value = spin.value()
@@ -201,7 +231,7 @@ class CalculationPropertiesPanel(QFrame):
         if previous is not None and value == previous:
             return
         try:
-            self._save_value(name, value)
+            self._save_value(name, None if name in self._formed_inputs and value == spin.minimum() else value)
         except ValueError as error:
             with QSignalBlocker(spin):
                 spin.setValue(previous if previous is not None else spin.minimum())
@@ -215,7 +245,8 @@ class CalculationPropertiesPanel(QFrame):
     def _save_value(self, name: str, value: float | None) -> None:
         model = self.window.model
         changed = False
-        if hasattr(self.window, "begin_calculator_model_edit"):
+        preserve_existing_path = not all(model.bars[member].section in FAMILIES for member in self._member_names)
+        if preserve_existing_path and hasattr(self.window, "begin_calculator_model_edit"):
             self.window.begin_calculator_model_edit()
         try:
             for member_name in self._member_names:
@@ -224,7 +255,7 @@ class CalculationPropertiesPanel(QFrame):
                     model.update_bar_calculation_property(member_name, name, value)
                     changed = True
         finally:
-            if hasattr(self.window, "end_calculator_model_edit"):
+            if preserve_existing_path and hasattr(self.window, "end_calculator_model_edit"):
                 self.window.end_calculator_model_edit(self._member_names)
         if not changed:
             return

@@ -539,6 +539,43 @@ def z_formed_svg_path(
     )
 
 
+def z90_formed_svg_path(
+    d: float, bf: float, c: float, t: float, cx: float = 0.0, cy: float = 0.0,
+    *, ri: float | None = None,
+) -> str:
+    """Z com lábios de 90° e dimensões medidas nas faces externas."""
+    d, bf, c, t = map(float, (d, bf, c, t))
+    ri = t if ri is None else float(ri)
+    ro = ri + t
+    if (min(d, bf, c, t) <= 0 or ri < 0 or d <= max(2*c, 2*ro)
+            or bf <= 2*ro or c <= ro):
+        raise ValueError("As dimensões do Z90 não comportam o raio de dobra e os enrijecedores.")
+    a, b = cx - t/2, cx + t/2
+    left, right = b-bf, a+bf
+    top, bottom = cy - d/2, cy + d/2
+    points = ((left, top), (b, top), (b, bottom-t), (right-t, bottom-t),
+              (right-t, bottom-c), (right, bottom-c), (right, bottom), (a, bottom),
+              (a, top+t), (left+t, top+t), (left+t, top+c), (left, top+c))
+    radii = (ro, ro, ri, ri, 0., 0., ro, ro, ri, ri, 0., 0.)
+    vertices = []
+    for i, ((x, y), radius) in enumerate(zip(points, radii)):
+        prev_x, prev_y = points[i-1]
+        next_x, next_y = points[(i+1) % len(points)]
+        incoming = ((x-prev_x)/max(abs(x-prev_x), abs(y-prev_y)),
+                    (y-prev_y)/max(abs(x-prev_x), abs(y-prev_y)))
+        outgoing = ((next_x-x)/max(abs(next_x-x), abs(next_y-y)),
+                    (next_y-y)/max(abs(next_x-x), abs(next_y-y)))
+        vertices.append(((x-radius*incoming[0], y-radius*incoming[1]),
+                         (x+radius*outgoing[0], y+radius*outgoing[1]),
+                         radius, int(incoming[0]*outgoing[1]-incoming[1]*outgoing[0] > 0)))
+    path = []
+    for i, (start, end, radius, sweep) in enumerate(vertices):
+        path.append(f"{'M' if i == 0 else 'L'} {start[0]:.6f},{start[1]:.6f}")
+        if radius:
+            path.append(f"A {radius:.6f},{radius:.6f} 0 0 {sweep} {end[0]:.6f},{end[1]:.6f}")
+    return " ".join(path) + " Z"
+
+
 def l_formed_svg_path(
     d: float,
     bf: float,

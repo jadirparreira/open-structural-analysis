@@ -24,6 +24,7 @@ from osa.sections.contours import (
     u_svg_path,
     w_svg_path,
     z_formed_svg_path,
+    z90_formed_svg_path,
 )
 
 
@@ -789,6 +790,7 @@ class SectionPanel(QFrame):
             "U Formado": "U",
             "C Formado": "C",
             "Z Formado": "Z",
+            "Z90 Formado": "Z90",
             "L Formado": "L",
             "Cartola Formado": "Ω",
         }
@@ -796,7 +798,7 @@ class SectionPanel(QFrame):
         # C and Cartola include the stiffener length before the thickness in
         # their public designation, even though Cartola's input grid stores t
         # before c for the established visual layout.
-        names = ("d", "bf", "c", "t") if self._section_family in {"C Formado", "Cartola Formado"} else ("d", "bf", "t")
+        names = ("d", "bf", "c", "t") if self._section_family in {"C Formado", "Z90 Formado", "Cartola Formado"} else ("d", "bf", "t")
         parts = []
         for name in names:
             value = float(values[name])
@@ -950,9 +952,9 @@ class SectionPanel(QFrame):
             "Retangular", "Circular", "Tipo L", "Tipo T", "Tipo I",
             "Tipo U", "Tipo +", "Retangular Vazado", "Circular Vazado",
         }
-        if not geometry and family in {"U Formado", "C Formado", "Z Formado", "L Formado", "Cartola Formado"}:
+        if not geometry and family in {"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"}:
             geometry = {"d": 200.0, "bf": 80.0, "t": 6.0}
-            if family in {"C Formado", "Cartola Formado"}:
+            if family in {"C Formado", "Z90 Formado", "Cartola Formado"}:
                 geometry["c"] = 40.0
         elif not geometry and family in {"Tubular Retangular", "Barra Retangular"}:
             # Give the initial rectangular preview a clearly rectangular
@@ -1304,6 +1306,12 @@ class SectionPanel(QFrame):
                     cx=canvas_w / 2.0,
                     cy=y0 + total_h / 2.0,
                 )
+        elif family == "Z90 Formado" and geometry and {"d", "bf", "c", "t"} <= geometry.keys():
+            depth, flange_width, thickness = (float(geometry[key]) for key in ("d", "bf", "t"))
+            profile_scale = min((canvas_w - 34.0) / (2 * flange_width + thickness), (canvas_h - 28.0) / depth)
+            path = z90_formed_svg_path(depth * profile_scale, flange_width * profile_scale,
+                                      float(geometry["c"]) * profile_scale, thickness * profile_scale,
+                                      cx=canvas_w / 2.0, cy=y0 + total_h / 2.0)
         elif family == "Z Formado" and geometry and {"d", "bf", "t"} <= geometry.keys():
             depth = float(geometry["d"])
             flange_width = float(geometry["bf"])
