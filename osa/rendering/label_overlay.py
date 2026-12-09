@@ -51,6 +51,7 @@ def project_world_to_screen(
 
 @dataclass(slots=True)
 class _LabelGroup:
+    kind: str
     positions: np.ndarray
     text: tuple[str, ...]
     labels: tuple[QStaticText, ...]
@@ -131,6 +132,7 @@ class LabelOverlay(QWidget):
         atlases, atlas_rects, atlas_ratio = yield from self._build_atlas_steps(tuple(static_labels), sizes)
         count = len(labels)
         self._groups[kind] = _LabelGroup(
+            kind=kind,
             positions=np.asarray(positions, dtype=float),
             text=labels,
             labels=tuple(static_labels),
@@ -239,7 +241,30 @@ class LabelOverlay(QWidget):
         for group in self._groups.values():
             group.screen, group.on_screen = project_world_to_screen(
                 group.positions, matrix, self.width(), self.height(),
+                clip_to_viewport=group.kind != "result",
             )
+            if group.kind == "result" and len(group.screen):
+                # Keep a result value fully readable as its anchor approaches
+                # the edge. A small off-screen allowance prevents it from
+                # disappearing one frame before it can be clamped into view.
+                width, height = self.width(), self.height()
+                valid = group.on_screen.copy()
+                for index, size in enumerate(group.sizes):
+                    half_width = size.width() / 2.0 + 2.0
+                    half_height = size.height() / 2.0 + 2.0
+                    x, y = group.screen[index]
+                    valid[index] &= (
+                        -half_width <= x <= width + half_width
+                        and -half_height <= y <= height + half_height
+                    )
+                    if valid[index]:
+                        group.screen[index, 0] = min(
+                            max(x, half_width), max(half_width, width - half_width),
+                        )
+                        group.screen[index, 1] = min(
+                            max(y, half_height), max(half_height, height - half_height),
+                        )
+                group.on_screen = valid
             group.draw_indices = self._visible_indices(group)
         self.raise_()
         self.update()
@@ -254,25 +279,44 @@ class LabelOverlay(QWidget):
         unreadable text clouds.
         """
         indices = np.flatnonzero(group.on_screen)
-        if not group.deduplicate or len(indices) <= 160:
+        if (
+            not group.deduplicate
+            or group.kind != "result" and len(indices) <= 160
+        ):
             return indices
-        occupied: set[tuple[int, int]] = set()
+        previous = set(map(int, group.draw_indices))
+        indices = np.asarray(sorted(
+            map(int, indices), key=lambda index: (index not in previous, index),
+        ), dtype=np.int64)
+        occupied: dict[tuple[int, int], list[int]] = {}
         selected: list[int] = []
         for index in indices:
             point = group.screen[index]
             size = group.sizes[index]
-            left = int((point[0] - size.width() / 2.0) // 28)
-            right = int((point[0] + size.width() / 2.0) // 28)
-            top = int((point[1] - size.height() / 2.0) // 18)
-            bottom = int((point[1] + size.height() / 2.0) // 18)
+            left_edge = point[0] - size.width() / 2.0
+            right_edge = point[0] + size.width() / 2.0
+            top_edge = point[1] - size.height() / 2.0
+            bottom_edge = point[1] + size.height() / 2.0
+            left = int(left_edge // 28)
+            right = int(right_edge // 28)
+            top = int(top_edge // 18)
+            bottom = int(bottom_edge // 18)
             cells = {
                 (column, row)
                 for column in range(left, right + 1)
                 for row in range(top, bottom + 1)
             }
-            if cells & occupied:
+            nearby = {previous for cell in cells for previous in occupied.get(cell, ())}
+            if any(
+                left_edge < group.screen[previous, 0] + group.sizes[previous].width() / 2.0
+                and right_edge > group.screen[previous, 0] - group.sizes[previous].width() / 2.0
+                and top_edge < group.screen[previous, 1] + group.sizes[previous].height() / 2.0
+                and bottom_edge > group.screen[previous, 1] - group.sizes[previous].height() / 2.0
+                for previous in nearby
+            ):
                 continue
-            occupied.update(cells)
+            for cell in cells:
+                occupied.setdefault(cell, []).append(int(index))
             selected.append(int(index))
         return np.asarray(selected, dtype=np.int64)
 

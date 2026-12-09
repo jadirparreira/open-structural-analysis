@@ -2629,8 +2629,10 @@ class TopIconPalette(QFrame):
         }.get(option)
         if kind is not None:
             button = self._visibility_buttons.get(kind)
-            if button is not None and button.isEnabled():
+            if button is not None:
+                blocked = button.blockSignals(True)
                 button.setChecked(bool(visible))
+                button.blockSignals(blocked)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if isinstance(watched, QToolButton):

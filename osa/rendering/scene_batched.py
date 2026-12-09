@@ -1520,6 +1520,7 @@ class StructureScene(QWidget):
     def set_node_components_visible(self, visible: bool) -> None:
         """Toggle visual node components without changing their assignments."""
         self._node_components_visible = bool(visible)
+        self._persist_scene_visibility("node_components_visible", self._node_components_visible)
         self._refresh_node_components(self._scene_filtered_model().nodes, render=False)
         self._highlight_state_key = None
         self._sync_highlights()
@@ -1802,7 +1803,7 @@ class StructureScene(QWidget):
         self._result_label_positions = np.empty((0, 3), dtype=float)
         self._result_labels = ()
         self._label_overlay.set_group(
-            "result", self._result_label_positions, (), visible=False, deduplicate=True,
+            "result", self._result_label_positions, (), visible=False, deduplicate=False,
         )
 
     def _position_result_color_scale(self) -> None:
@@ -2019,7 +2020,7 @@ class StructureScene(QWidget):
             self._add_results()
             self._label_overlay.set_group(
                 "result", self._result_label_positions, self._result_labels,
-                visible=self._result_layer_is_visible(), deduplicate=True,
+                visible=self._result_layer_is_visible(), deduplicate=False,
             )
             self._apply_result_layer_visibility()
         self._apply_representation_visibility()
@@ -2056,7 +2057,7 @@ class StructureScene(QWidget):
         )
         yield from self._label_overlay.set_group_steps(
             "result", self._result_label_positions, self._result_labels,
-            visible=self._result_layer_is_visible(), deduplicate=True,
+            visible=self._result_layer_is_visible(), deduplicate=False,
         )
 
     def _plate_identifier_label_steps(self):
@@ -4334,6 +4335,31 @@ class StructureScene(QWidget):
             "member_moments_visible": self._action_visibility["member_moments"],
             "plate_pressures_visible": self._action_visibility["plate_pressures"],
         }
+
+    def apply_model_view_state(self, state: dict[str, bool]) -> None:
+        """Apply the saved geometry display preferences before rendering a model."""
+        self._grid_visible = bool(state.get("grid_visible", True))
+        self._reference_axes_visible = bool(state.get("reference_axes_visible", True))
+        self._labels_visibility = {
+            "node": bool(state.get("node_labels_visible", True)),
+            "bar": bool(state.get("member_labels_visible", True)),
+            "plate": bool(state.get("plate_labels_visible", True)),
+        }
+        self._local_axes_visible = bool(state.get("local_axes_visible", True))
+        self._nodes_visible = bool(state.get("nodes_visible", True))
+        self._solid_members_preference = bool(state.get("solid_members_visible", False))
+        self._solid_members_visible = self._solid_members_preference
+        self._member_renderer.position_indicators_with_section = self._solid_members_visible
+        self._elastic_support_overlay.follow_section = self._solid_members_visible
+        self._member_releases_visible = bool(state.get("member_releases_visible", True))
+        self._semirigid_links_visible = bool(state.get("semirigid_links_visible", True))
+        self._node_supports_visible = bool(state.get("node_supports_visible", True))
+        self._node_components_visible = bool(state.get("node_components_visible", True))
+
+    def _persist_scene_visibility(self, option: str, visible: bool) -> None:
+        model = getattr(self, "_model", None)
+        if model is not None and hasattr(model, "set_scene_visibility"):
+            model.set_scene_visibility(option, bool(visible))
 
     def analysis_view_state(self) -> dict[str, object]:
         """Retorna o estado visual da sessão de análise."""
@@ -7202,6 +7228,7 @@ class StructureScene(QWidget):
     def set_solid_members_visible(self, visible: bool) -> None:
         """Store the user's choice and apply it when the active session allows it."""
         self._solid_members_preference = bool(visible)
+        self._persist_scene_visibility("solid_members_visible", self._solid_members_preference)
         self._apply_solid_members_visibility(
             self._solid_members_preference and not (self._actions_visible or self._analysis_visible),
         )
@@ -7281,7 +7308,7 @@ class StructureScene(QWidget):
                 self._add_results()
                 self._label_overlay.set_group(
                     "result", self._result_label_positions, self._result_labels,
-                    visible=self._result_layer_is_visible(), deduplicate=True,
+                    visible=self._result_layer_is_visible(), deduplicate=False,
                 )
         elif self._result_layer_key is not None:
             self._result_layer_key = (
@@ -7365,6 +7392,10 @@ class StructureScene(QWidget):
 
     def set_labels_visible(self, kind: str, visible: bool) -> None:
         self._labels_visibility[kind] = bool(visible)
+        option = {"node": "node_labels_visible", "bar": "member_labels_visible",
+                  "plate": "plate_labels_visible"}.get(kind)
+        if option is not None:
+            self._persist_scene_visibility(option, self._labels_visibility[kind])
         if kind == "bar":
             self._label_overlay.set_group_visible(
                 "bar", self._bar_identifier_overlay_visible(),
@@ -7712,12 +7743,14 @@ class StructureScene(QWidget):
 
     def set_local_axes_visible(self, visible: bool) -> None:
         self._local_axes_visible = bool(visible)
+        self._persist_scene_visibility("local_axes_visible", self._local_axes_visible)
         for actor in (*self._local_axis_actors, *self._plate_local_axis_actors):
             actor.SetVisibility(visible)
         self.plotter.render()
 
     def set_grid_visible(self, visible: bool) -> None:
         self._grid_visible = bool(visible)
+        self._persist_scene_visibility("grid_visible", self._grid_visible)
         if self._grid_actor is not None:
             self._grid_actor.SetVisibility(visible)
         # Refresh crossings immediately when a source of intersection lines
@@ -7728,6 +7761,7 @@ class StructureScene(QWidget):
 
     def set_reference_axes_visible(self, visible: bool) -> None:
         self._reference_axes_visible = bool(visible)
+        self._persist_scene_visibility("reference_axes_visible", self._reference_axes_visible)
         if self._reference_axes_actor is not None:
             self._reference_axes_actor.SetVisibility(visible)
         if self._selected_reference_axis_actor is not None:
@@ -7777,12 +7811,14 @@ class StructureScene(QWidget):
     def set_nodes_visible(self, visible: bool) -> None:
         """Show or hide the node markers without changing node identifiers."""
         self._nodes_visible = bool(visible)
+        self._persist_scene_visibility("nodes_visible", self._nodes_visible)
         if self._node_actor is not None:
             self._node_actor.SetVisibility(self._nodes_visible)
         self.plotter.render()
 
     def set_member_releases_visible(self, visible: bool) -> None:
         self._member_releases_visible = bool(visible)
+        self._persist_scene_visibility("member_releases_visible", self._member_releases_visible)
         if self._release_actor is not None:
             self._release_actor.SetVisibility(visible)
         for actor in self._plate_connection_actors.values():
@@ -7792,11 +7828,13 @@ class StructureScene(QWidget):
 
     def set_semirigid_links_visible(self, visible: bool) -> None:
         self._semirigid_links_visible = bool(visible)
+        self._persist_scene_visibility("semirigid_links_visible", self._semirigid_links_visible)
         self._elastic_support_overlay.set_visible(visible)
         self.plotter.render()
 
     def set_node_supports_visible(self, visible: bool) -> None:
         self._node_supports_visible = bool(visible)
+        self._persist_scene_visibility("node_supports_visible", self._node_supports_visible)
         if self._support_actor is not None:
             self._support_actor.SetVisibility(visible)
         self.plotter.render()

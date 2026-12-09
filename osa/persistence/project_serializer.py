@@ -25,6 +25,7 @@ from osa.domain import (
     RigidBar,
     StructuralModel,
 )
+from osa.domain.model import SCENE_VISIBILITY_DEFAULTS
 from osa.domain.errors import DuplicateNodeCoordinatesError
 
 from .drawing_reference import dump_reference, load_reference
@@ -130,6 +131,7 @@ class ProjectSerializer:
                 for name, hidden in model.scene_views.items()
             ],
             "active_scene_view": model.active_scene_view,
+            "scene_visibility": dict(model.scene_visibility),
         }
         if model.import_metadata:
             data["import_metadata"] = copy.deepcopy(model.import_metadata)
@@ -461,7 +463,20 @@ class ProjectSerializer:
             active_view = data.get("active_scene_view", "Completo")
             if active_view not in candidate.scene_views:
                 raise ValueError("A vista ativa é inválida.")
-            candidate.active_scene_view = active_view
+            # Abertura de modelo sempre começa na vista completa. Vistas
+            # parciais continuam salvas e podem ser selecionadas pelo usuário.
+            candidate.active_scene_view = "Completo"
+            raw_visibility = data.get("scene_visibility", {})
+            if not isinstance(raw_visibility, dict) or any(
+                key in SCENE_VISIBILITY_DEFAULTS and not isinstance(value, bool)
+                for key, value in raw_visibility.items()
+            ):
+                raise ValueError("As opções de visibilidade da cena são inválidas.")
+            candidate.scene_visibility = dict(SCENE_VISIBILITY_DEFAULTS)
+            candidate.scene_visibility.update({
+                key: value for key, value in raw_visibility.items()
+                if key in SCENE_VISIBILITY_DEFAULTS
+            })
             a36_values = candidate.materials.get("ASTM A36")
             if a36_values is not None:
                 for member_name, member in tuple(candidate.bars.items()):
@@ -570,6 +585,7 @@ class ProjectSerializer:
         model.scene_view_hidden_rigid_bars = candidate.scene_view_hidden_rigid_bars
         model.scene_view_hidden_plates = candidate.scene_view_hidden_plates
         model.active_scene_view = candidate.active_scene_view
+        model.scene_visibility = candidate.scene_visibility
         model.calculation_properties_revision += 1
         model.view_revision += 1
         metadata = data.get("import_metadata", {})

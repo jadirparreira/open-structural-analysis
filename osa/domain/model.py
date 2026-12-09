@@ -30,6 +30,22 @@ from .node_components import (
 )
 
 
+SCENE_VISIBILITY_DEFAULTS = {
+    "solid_members_visible": False,
+    "nodes_visible": True,
+    "node_labels_visible": True,
+    "member_labels_visible": True,
+    "plate_labels_visible": True,
+    "local_axes_visible": True,
+    "semirigid_links_visible": True,
+    "member_releases_visible": True,
+    "node_supports_visible": True,
+    "node_components_visible": True,
+    "grid_visible": True,
+    "reference_axes_visible": True,
+}
+
+
 class StructuralModel:
     """Mantém as entidades e garante invariantes em qualquer fluxo de entrada."""
 
@@ -72,6 +88,18 @@ class StructuralModel:
         self.scene_view_hidden_plates: dict[str, set[str]] = {"Completo": set()}
         self.active_scene_view = "Completo"
         self.view_revision = 0
+        self.scene_visibility = dict(SCENE_VISIBILITY_DEFAULTS)
+
+    def set_scene_visibility(self, option: str, visible: bool) -> None:
+        """Store a geometry display preference with this model."""
+        if option not in SCENE_VISIBILITY_DEFAULTS:
+            raise ValueError(f"Opção visual desconhecida: {option}")
+        if not isinstance(visible, bool):
+            raise ValueError("A visibilidade deve ser booleana.")
+        if self.scene_visibility.get(option) == visible:
+            return
+        self.scene_visibility[option] = visible
+        self.view_revision += 1
 
     @property
     def members(self) -> dict[str, Bar]:
@@ -2813,5 +2841,6 @@ class StructuralModel:
         self.scene_view_hidden_rigid_bars = {"Completo": set()}
         self.scene_view_hidden_plates = {"Completo": set()}
         self.active_scene_view = "Completo"
+        self.scene_visibility = dict(SCENE_VISIBILITY_DEFAULTS)
         self.view_revision += 1
         self._touch()

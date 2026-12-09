@@ -8165,6 +8165,9 @@ class MainWindow(QMainWindow):
         self.split_member_dialog.hide()
         self.axes_panel.discard()
         self.model.clear()
+        self.scene.apply_model_view_state(self.model.scene_visibility)
+        for option, visible in self.model.scene_visibility.items():
+            self.top_icon_palette.set_view_option(option, visible)
         self.scene.set_scene_selection_mode(None)
         self.top_icon_palette.reload_scene_views()
         self.section_profiles.clear()
@@ -8395,6 +8398,9 @@ class MainWindow(QMainWindow):
                 ]
                 loaded_model.view_revision = self.model.view_revision + 1
                 self.model.__dict__.update(loaded_model.__dict__)
+            self.scene.apply_model_view_state(self.model.scene_visibility)
+            for option, visible in self.model.scene_visibility.items():
+                self.top_icon_palette.set_view_option(option, visible)
             self._restore_detailing_state()
             self.scene.set_scene_selection_mode(None, render=False)
             self.top_icon_palette.reload_scene_views()

@@ -63,8 +63,8 @@ class ProjectLoadWorker(QObject):
                 ModelService(model).normalize_member_directions()
             geometry: PreparedSceneGeometry = prepare_scene_geometry(
                 model,
-                solid_members_visible=self.solid_members_visible,
-                position_indicators_with_section=self.solid_members_visible,
+                solid_members_visible=model.scene_visibility["solid_members_visible"],
+                position_indicators_with_section=model.scene_visibility["solid_members_visible"],
                 solid_positioning_enabled=self.solid_positioning_enabled,
                 reference_plane=self.reference_plane,
                 preferred_plane_level=self.preferred_plane_level,
