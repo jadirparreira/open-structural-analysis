@@ -8,10 +8,40 @@ import sys
 from pathlib import Path
 
 import pytest
+import anyio
 
 from osa.mcp import LocalMcpServer, McpApplication
 from osa.model import StructuralModel
 from osa.services import ModelService
+
+
+def test_tool_dispatcher_exposes_and_executes_tools_beyond_client_list_limit():
+    model = StructuralModel()
+    application = McpApplication(model, ModelService(model))
+    application.create_node(0, 0, 0)
+    application.create_node(0, 4, 0)
+    application.create_member("N1", "N2")
+    server = LocalMcpServer(application)
+
+    async def check():
+        manager = server.server._tool_manager
+        names = sorted(tool.name for tool in manager.list_tools())
+        assert names.index("execute_tool") < 80 < names.index("update_member_properties")
+        description = await manager.call_tool("describe_tool", {"name": "update_member_properties"})
+        assert "rotation" in description["input_schema"]["properties"]
+        await manager.call_tool("execute_tool", {
+            "name": "update_member_properties",
+            "arguments": {"member_names": ["B1"], "rotation": -8.13},
+        })
+        assert application.list_members()["members"][0]["rotation"] == pytest.approx(351.87)
+        with pytest.raises(Exception, match="recursivas"):
+            await manager.call_tool("execute_tool", {
+                "name": "execute_tool", "arguments": {},
+            })
+        with pytest.raises(Exception, match="Unknown tool"):
+            await manager.call_tool("execute_tool", {"name": "nao_existe", "arguments": {}})
+
+    anyio.run(check)
 
 
 def test_local_mcp_cannot_bind_to_a_network_interface():

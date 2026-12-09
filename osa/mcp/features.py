@@ -29,9 +29,9 @@ class CurrentFeatures(ProjectFeatures):
         return {
             "api_version": "5.0",
             "sessions": list(APPLICATION_SESSIONS),
-            "tools": [
+            "tools": sorted(["describe_tool", "execute_tool"] + [
                 name for name, _method in inspect.getmembers(type(self), inspect.isfunction) if not name.startswith("_")
-            ],
+            ]),
             "units": {
                 "coordinates": "m",
                 "section_geometry": "mm",

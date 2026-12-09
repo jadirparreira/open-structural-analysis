@@ -172,6 +172,43 @@ class LocalMcpServer:
         )
 
         @self.server.tool(
+            name="describe_tool",
+            title="Consultar uma ferramenta OpenSA",
+            description=(
+                "Retorna descrição, parâmetros e anotações de qualquer ferramenta registrada, "
+                "inclusive quando o cliente limita a lista de ferramentas. Consulte "
+                "get_capabilities para os nomes e execute_tool para chamá-las."
+            ),
+            annotations=read_only,
+        )
+        def describe_tool(name: str) -> dict[str, Any]:
+            tool = self.server._tool_manager.get_tool(name)
+            if tool is None:
+                raise ValueError(f"Ferramenta desconhecida: {name}")
+            return {
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters,
+                "annotations": tool.annotations.model_dump(exclude_none=True) if tool.annotations else None,
+            }
+
+        @self.server.tool(
+            name="execute_tool",
+            title="Executar ferramenta OpenSA",
+            description=(
+                "Executa uma ferramenta registrada pelo nome com seus argumentos. Use "
+                "get_capabilities para listar nomes e describe_tool para consultar o esquema. "
+                "A operação pode alterar ou excluir dados; respeite suas anotações e as "
+                "instruções de sessão. Não aceita chamadas recursivas a execute_tool."
+            ),
+            annotations=destructive,
+        )
+        async def execute_tool(name: str, arguments: dict[str, Any]) -> Any:
+            if name == "execute_tool":
+                raise ValueError("Chamadas recursivas a execute_tool não são permitidas.")
+            return await self.server._tool_manager.call_tool(name, arguments)
+
+        @self.server.tool(
             name="get_project_summary",
             title="Consultar resumo do projeto",
             description=(
