@@ -7480,7 +7480,7 @@ class StructureScene(QWidget):
                 verification_name = self._model.verification_element_names.get(
                     member_name, "",
                 ).strip() or member_name
-                bar_identifier = member_name
+                bar_identifier = verification_name
             else:
                 group_name = group_names.get(element.member_names, "")
                 verification_name = group_name or ", ".join(element.member_names)
@@ -8673,6 +8673,10 @@ class StructureScene(QWidget):
 
     def reset_camera(self) -> None:
         self.plotter.reset_camera()
+        camera = self.plotter.renderer.GetActiveCamera()
+        if camera.GetParallelProjection():
+            camera.SetParallelScale(camera.GetParallelScale() * 0.70)
+        self.plotter.reset_camera_clipping_range()
         self.plotter.camera_set = True
         self._zoom_reference_parallel_scale = self._current_parallel_scale()
         self._update_zoom_dependent_sizes()

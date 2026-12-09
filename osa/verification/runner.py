@@ -238,7 +238,19 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
     ]
     for element in elements_with_routine:
         if model.bars[element.member_names[0]].section in FAMILIES:
-            results[element.key] = verify_formed(element, model, formed_method)
+            formed = verify_formed(element, model, formed_method)
+            formed_checks = formed.get("checks") or {}
+            if (
+                formed.get("status") == "not_applicable"
+                and formed_checks
+                and all(item.get("status") == "not_applicable" for item in formed_checks.values())
+            ):
+                formed.update(
+                    status="checked",
+                    utilization=0.0,
+                    detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
+                )
+            results[element.key] = formed
             continue
         (verify_tension, verify_compression, verify_flexion_y, verify_flexion_z,
          verify_shear_y, verify_shear_z, verify_oblique_bending,
@@ -294,14 +306,14 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
             summary["detail"] = "; ".join(item.get("detail", "") for item in unverified)
         else:
             summary = dict(controlling or tension)
+            if controlling is None and not unverified:
+                summary.update(
+                    status="checked",
+                    utilization=0.0,
+                    detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
+                )
         if w_torsion_summary is not None:
             summary["torsion_summary"] = w_torsion_summary
-            if w_torsion_summary.get("has_torsion") and not failed:
-                summary["status"] = "not_checked"
-                summary["detail"] = "; ".join(filter(None, (
-                    summary.get("detail"),
-                    "Torção solicitante não verificada; resultado global incompleto.",
-                )))
         if w_slenderness_summary is not None:
             summary["slenderness_summary"] = w_slenderness_summary
         summary["checks"] = {

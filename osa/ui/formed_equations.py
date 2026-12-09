@@ -18,7 +18,7 @@ def _step(label, symbol, expression, value, unit="", substitution=None):
 
 
 def _fraction(a, b):
-    return rf"\frac{{{a}}}{{{b}}}"
+    return rf"\dfrac{{{a}}}{{{b}}}"
 
 
 def _numeric_fraction(a, b):
@@ -114,14 +114,14 @@ def _mse_modulus(label, symbol, gross_symbol, gross, effective, moment, critical
         yield _step(
             "Esbeltez local da seção",
             r"\lambda_p",
-            r"\sqrt{M_{ref}/M_\ell}",
+            r"\sqrt{\dfrac{M_{ref}}{M_\ell}}",
             slenderness,
             substitution=rf"\sqrt{{{_numeric_fraction(moment, critical)}}}",
         )
     if slenderness <= 0.673:
         yield _step(label, symbol, gross_symbol, effective, r"mm^3")
     else:
-        factor = r"\frac{1-0{,}22/\lambda_p}{\lambda_p}"
+        factor = r"\dfrac{1-\dfrac{0{,}22}{\lambda_p}}{\lambda_p}"
         yield _step(
             label,
             symbol,
@@ -140,7 +140,7 @@ def _mle_modulus(label, symbol, trace, effective):
     yield _step(
         label,
         symbol,
-        r"\frac{I_{ef}}{c_{ef}}",
+        r"\dfrac{I_{ef}}{c_{ef}}",
         effective,
         r"mm^3",
         _numeric_fraction(trace["I_mm4"], trace["fibre_mm"]),
@@ -180,10 +180,10 @@ def _compression(p, resistance):
         yield _step(
             "Força nominal por flambagem global",
             r"N_{Re}",
-            r"\chi A_g f_y/10^3",
+            r"\dfrac{\chi A_g f_y}{10^3}",
             nominal,
             "kN",
-            rf"{_num(chi)}\cdot {_num(area)}\cdot {_num(fy)}/10^3",
+            _fraction(rf"{_num(chi)}\cdot {_num(area)}\cdot {_num(fy)}", r"10^3"),
         )
         yield from _local(
             "Resistência por flambagem global e local",
@@ -216,11 +216,11 @@ def _compression(p, resistance):
             yield _step(
                 "Esbeltez local da seção",
                 r"\lambda_p",
-                r"\sqrt{\chi N_y/N_\ell}",
+                r"\sqrt{\dfrac{\chi N_y}{N_\ell}}",
                 lp,
                 substitution=rf"\sqrt{{{_numeric_fraction(nominal, local)}}}",
             )
-            formula = r"A_g" if lp <= 0.776 else r"A_g\,\frac{1-0{,}15/\lambda_p^{0{,}8}}{\lambda_p^{0{,}8}}"
+            formula = r"A_g" if lp <= 0.776 else r"A_g\,\dfrac{1-\dfrac{0{,}15}{\lambda_p^{0{,}8}}}{\lambda_p^{0{,}8}}"
             yield _step("Área efetiva", r"A_{ef}", formula, aef, r"mm^2", rf"{_num(area)}\cdot {_num(aef / area)}")
         else:
             yield _step("Área efetiva", r"A_{ef}", "A_g", aef, r"mm^2")
@@ -237,17 +237,17 @@ def _compression(p, resistance):
         yield _step(
             "Esbeltez distorcional",
             r"\lambda_{dist}",
-            r"\sqrt{N_y/N_{dist}}",
+            r"\sqrt{\dfrac{N_y}{N_{dist}}}",
             ld,
             substitution=rf"\sqrt{{{_numeric_fraction(ny, p['N_dist_kn'])}}}",
         )
-        chi_formula = r"1" if ld <= 0.561 else r"\frac{1-0{,}25/\lambda_{dist}^{1{,}2}}{\lambda_{dist}^{1{,}2}}"
+        chi_formula = r"1" if ld <= 0.561 else r"\dfrac{1-\dfrac{0{,}25}{\lambda_{dist}^{1{,}2}}}{\lambda_{dist}^{1{,}2}}"
         chi_dist = dist_rd * 1.2 / ny
         yield _step("Fator de redução distorcional", r"\chi_{dist}", chi_formula, chi_dist)
         yield _step(
             "Resistência por flambagem distorcional",
             r"N_{c,Rd,dist}",
-            r"\chi_{dist} N_y / \gamma",
+            r"\dfrac{\chi_{dist} N_y}{\gamma}",
             dist_rd,
             "kN",
             _fraction(rf"{_num(chi_dist)}\cdot {_num(ny)}", r"1{,}2"),
@@ -277,17 +277,17 @@ def _flexion(p, axis, resistance):
     yield _step(
         "Momento de início de escoamento da seção bruta",
         r"M_y",
-        r"W_g f_y/10^6",
+        r"\dfrac{W_g f_y}{10^6}",
         my,
         unit,
-        rf"{_num(p['Wg_mm3'])}\cdot {_num(fy)}/10^6",
+        _fraction(rf"{_num(p['Wg_mm3'])}\cdot {_num(fy)}", r"10^6"),
     )
     if p.get("Me_kn_m"):
         numerator = my if p["method"] == "MRD" else p["M_comp_kn_m"]
         yield _step(
             "Esbeltez reduzida para flambagem lateral com torção",
             r"\lambda_0",
-            r"\sqrt{M_{ref}/M_e}",
+            r"\sqrt{\dfrac{M_{ref}}{M_e}}",
             sqrt(numerator / p["Me_kn_m"]),
             substitution=rf"\sqrt{{{_numeric_fraction(numerator, p['Me_kn_m'])}}}",
         )
@@ -295,7 +295,7 @@ def _flexion(p, axis, resistance):
         formula = (
             r"1"
             if slenderness <= 0.6
-            else (r"1{,}11(1-0{,}278\lambda_0^2)" if slenderness < 1.336 else r"1/\lambda_0^2")
+            else (r"1{,}11(1-0{,}278\lambda_0^2)" if slenderness < 1.336 else r"\dfrac{1}{\lambda_0^2}")
         )
         yield _step("Fator de redução para flambagem lateral com torção", r"\chi_{FLT}", formula, chi)
     if p["method"] == "MRD":
@@ -329,10 +329,10 @@ def _flexion(p, axis, resistance):
         yield _step(
             "Início de escoamento da seção efetiva",
             r"M_{Rd,\ell}",
-            r"W_{ef}f_y/(\gamma\,10^6)",
+            r"\dfrac{W_{ef}f_y}{\gamma\,10^6}",
             local_rd,
             unit,
-            rf"{_num(wef)}\cdot {_num(fy)}/(1{{,}}1\cdot10^6)",
+            _fraction(rf"{_num(wef)}\cdot {_num(fy)}", r"1{,}1\cdot10^6"),
         )
         wcef = p["Wcef_mm3"] if p["method"] == "MLE" else m_flt * 1.1e6 / (chi * fy)
         ltb_label = "Módulo resistente efetivo na fibra comprimida"
@@ -344,10 +344,10 @@ def _flexion(p, axis, resistance):
         yield _step(
             "Resistência por flambagem lateral com torção",
             r"M_{Rd,FLT}",
-            r"\chi_{FLT}W_{c,ef}f_y/(\gamma\,10^6)",
+            r"\dfrac{\chi_{FLT}W_{c,ef}f_y}{\gamma\,10^6}",
             m_flt,
             unit,
-            rf"{_num(chi)}\cdot {_num(wcef)}\cdot {_num(fy)}/(1{{,}}1\cdot10^6)",
+            _fraction(rf"{_num(chi)}\cdot {_num(wcef)}\cdot {_num(fy)}", r"1{,}1\cdot10^6"),
         )
     panel, dist = p["M_panel_rd_kn_m"], p["M_dist_rd_kn_m"]
     if panel is not None:
@@ -376,17 +376,17 @@ def _flexion(p, axis, resistance):
         yield _step(
             "Esbeltez distorcional",
             r"\lambda_{dist}",
-            r"\sqrt{M_y/M_{dist}}",
+            r"\sqrt{\dfrac{M_y}{M_{dist}}}",
             ld,
             substitution=rf"\sqrt{{{_numeric_fraction(my, p['M_dist_kn_m'])}}}",
         )
         cd = dist * 1.1 / my
-        formula = r"1" if ld <= 0.673 else r"\frac{1-0{,}22/\lambda_{dist}}{\lambda_{dist}}"
+        formula = r"1" if ld <= 0.673 else r"\dfrac{1-\dfrac{0{,}22}{\lambda_{dist}}}{\lambda_{dist}}"
         yield _step("Fator de redução distorcional", r"\chi_{dist}", formula, cd)
         yield _step(
             "Resistência por flambagem distorcional",
             r"M_{Rd,dist}",
-            r"\chi_{dist} M_y/\gamma",
+            r"\dfrac{\chi_{dist} M_y}{\gamma}",
             dist,
             unit,
             _fraction(rf"{_num(cd)}\cdot {_num(my)}", r"1{,}1"),
@@ -409,7 +409,7 @@ def _shear(p, axis, resistance):
         h, t, k, fy, e, rd = (plate[key] for key in ("h_mm", "t_mm", "kv", "fy_mpa", "E_mpa", "V_Rd_kn"))
         factor = sqrt(e * k / fy)
         yield _step(
-            "Relação altura/espessura da chapa", rf"(h/t)_{{{i}}}", "h/t", h / t, substitution=_numeric_fraction(h, t)
+            "Relação altura/espessura da chapa", rf"(\dfrac{{h}}{{t}})_{{{i}}}", r"\dfrac{h}{t}", h / t, substitution=_numeric_fraction(h, t)
         )
         if h / t <= 1.08 * factor:
             formula, subst = r"0{,}6 f_y h t", rf"0{{,}}6\cdot {_num(fy)}\cdot {_num(h)}\cdot {_num(t)}"
@@ -464,8 +464,8 @@ def _moment_shear(p, utilization):
     candidates = []
     for pair in p.get("pairs", ()):
         axis = pair["axis"]
-        mr = r"\frac{|M_{Sd}|}{M_{Rd,\ell}}"
-        vr = r"\frac{|V_{Sd}|}{V_{Rd}}"
+        mr = r"\dfrac{|M_{Sd}|}{M_{Rd,\ell}}"
+        vr = r"\dfrac{|V_{Sd}|}{V_{Rd}}"
         m = _numeric_fraction(pair["M_sd"], pair["M_rd"])
         v = _numeric_fraction(pair["V_sd"], pair["V_rd"])
         symbol = rf"\eta_{{MV,{axis}}}"
@@ -537,12 +537,12 @@ def equations_for(key, item, resistance_key):
     elif key == "width_thickness" and p.get("bt_limit"):
         bt = p["b_mm"] / p["t_mm"]
         yield _step(
-            "Relação largura/espessura", r"b/t", "b/t", bt, substitution=_numeric_fraction(p["b_mm"], p["t_mm"])
+            "Relação largura/espessura", r"\dfrac{b}{t}", r"\dfrac{b}{t}", bt, substitution=_numeric_fraction(p["b_mm"], p["t_mm"])
         )
         yield _step(
             "Taxa em relação ao limite",
-            r"\eta_{b/t}",
-            r"(b/t)/(b/t)_{lim}",
+            r"\eta_{\dfrac{b}{t}}",
+            r"\dfrac{\dfrac{b}{t}}{(\dfrac{b}{t})_{lim}}",
             utilization,
             substitution=_numeric_fraction(bt, p["bt_limit"]),
         )
@@ -551,14 +551,14 @@ def equations_for(key, item, resistance_key):
         yield _step(
             "Esbeltez nos eixos principais",
             r"\lambda",
-            r"\max(K_1L_1/r_1,K_2L_2/r_2)",
+            r"\max(\dfrac{K_1L_1}{r_1},\dfrac{K_2L_2}{r_2})",
             max(first, second),
             substitution=rf"\max({_num(first)},{_num(second)})",
         )
         yield _step(
             "Taxa em relação ao limite de compressão",
             r"\eta_\lambda",
-            r"\lambda/\lambda_{lim}",
+            r"\dfrac{\lambda}{\lambda_{lim}}",
             utilization,
             substitution=_numeric_fraction(max(first, second), p["compression_limit"]),
         )

@@ -538,12 +538,6 @@ def verify_formed(element, model, method="MRD"):
                             }
     except (ValueError, ArithmeticError, KeyError, np.linalg.LinAlgError, ArpackNoConvergence) as error:
         return {"status": "not_checked", "detail": str(error), "checks": {}, "standard": "NBR 14762:2010"}
-    torsion = any(
-        abs(float(sample.get("torque", 0.0))) >= 0.005
-        for r in results
-        for name in element.member_names
-        for sample in r.member_results[name]["samples"]
-    )
     governing = max(checks.values(), key=lambda item: item.get("utilization") or 0.0)
     rejected = [item for item in checks.values() if check_priority(item)[0] == 3]
     pending = [item for item in checks.values() if item["status"] == "not_checked"]
@@ -551,8 +545,12 @@ def verify_formed(element, model, method="MRD"):
     if pending and not rejected:
         details = tuple(dict.fromkeys(item["detail"] for item in pending if item["detail"]))
         summary.update(status="not_checked", detail=" ".join(details))
-    if torsion and not rejected:
-        summary.update(status="not_checked", detail="Torção solicitante requer verificação específica.")
+    elif checks and all(item["status"] == "not_applicable" for item in checks.values()):
+        summary.update(
+            status="checked",
+            utilization=0.0,
+            detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
+        )
     return {
         **summary,
         "checks": checks,
