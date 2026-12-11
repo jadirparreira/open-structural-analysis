@@ -10,6 +10,7 @@ from typing import ClassVar
 from PySide6.QtCore import (
     QByteArray,
     QEvent,
+    QSignalBlocker,
     QRunnable,
     Qt,
     QThreadPool,
@@ -460,6 +461,7 @@ class CalculatorVerifications(QFrame):
         for code, name in METHODS.items():
             self.method_selector.addItem(f"{code} · {name}", code)
         self.method_selector.setCurrentIndex(self.method_selector.findData("MRD"))
+        self.method_selector.currentIndexChanged.connect(self._method_changed)
         self.method_selector.setStyleSheet(
             "QComboBox { min-height: 30px; padding: 0 10px; border: 1px solid #d0d7de; "
             "border-radius: 6px; background: #ffffff; color: #57606a; }"
@@ -507,6 +509,10 @@ class CalculatorVerifications(QFrame):
         members = [self.model.bars[name] for name in self._names]
         formed = bool(members) and all(member.section in FORMED_FAMILIES for member in members)
         self.method_selector.setVisible(formed)
+        if formed:
+            with QSignalBlocker(self.method_selector):
+                selected = summary.get("method", "MRD")
+                self.method_selector.setCurrentIndex(max(0, self.method_selector.findData(selected)))
         if formed and getattr(self.model, "_analysis_results_outdated", False):
             current = False
         supported = bool(members) and all(member.section in self._FAMILIES for member in members)
@@ -542,6 +548,16 @@ class CalculatorVerifications(QFrame):
         if self._can_prewarm:
             self._prewarm_timer.start()
         return memory
+
+    def _method_changed(self, _index):
+        if not self._names or self.method_selector.isHidden() or not self.verify_button.isEnabled():
+            return
+        element = next((element for element in verification_elements(self.model)
+                        if set(element.member_names) == set(self._names)), None)
+        summary = self.model.verification_results.get(element.key, {}) if element else {}
+        method = self.method_selector.currentData()
+        if summary and summary.get("method") != method:
+            self.verify_requested.emit(self._names, method)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

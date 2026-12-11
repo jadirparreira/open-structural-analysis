@@ -3,14 +3,14 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import pairwise
-from math import ceil, pi
+from math import ceil, isfinite, pi
 
 import numpy as np
 from scipy.linalg import cholesky_banded
 from scipy.linalg.lapack import dtbtrs
 from scipy.optimize import minimize_scalar
 from scipy.sparse import csr_matrix
-from scipy.sparse.linalg import LinearOperator, eigsh
+from scipy.sparse.linalg import ArpackNoConvergence, LinearOperator, eigsh
 
 FAMILIES = frozenset({"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"})
 LIPPED = frozenset({"C Formado", "Z90 Formado", "Cartola Formado"})
@@ -30,6 +30,7 @@ class Section:
     fibres: np.ndarray
     samples: np.ndarray
     weights: np.ndarray
+    principal_transform: np.ndarray
 
 
 @lru_cache(maxsize=128)
@@ -46,7 +47,7 @@ def section(family, dimensions, mirrored=False):
         corners = [(0, h - t / 2), (0, 0), (width, 0)]
     elif family == "Cartola Formado":
         half = (b - t) / 2
-        edge = half + c + t / 2
+        edge = half + c - t / 2
         corners = [(-edge, -depth), (-half, -depth), (-half, depth), (half, depth), (half, -depth), (edge, -depth)]
     else:
         sign = -1 if family.startswith("Z") else 1
@@ -108,7 +109,7 @@ def section(family, dimensions, mirrored=False):
             points[1:] - t / 2 * normal,
         ]
     )
-    return Section(
+    result = Section(
         points,
         tuple(flats),
         tuple(folds),
@@ -121,7 +122,24 @@ def section(family, dimensions, mirrored=False):
         fibres,
         samples,
         weights,
+        np.eye(2),
     )
+    # The equal-leg angle is singly symmetric. Use its principal basis for the
+    # section checks and the finite-strip load cases; the caller transforms
+    # applied moments into this basis before checking them.
+    if family == "L Formado" and abs(h - b) <= 1e-8 * max(h, b):
+        _eigenvalues, axes = np.linalg.eigh(result.inertia)
+        if (axes.T @ result.shear_center)[0] > 0:
+            axes[:, 0] *= -1
+            axes[:, 1] *= -1
+        result.points = result.points @ axes
+        result.fibres = result.fibres @ axes
+        result.samples = result.samples @ axes
+        result.inertia = axes.T @ result.inertia @ axes
+        result.shear_center = axes.T @ result.shear_center
+        result.flats = tuple((width, tuple(np.asarray(direction) @ axes), free) for width, direction, free in result.flats)
+        result.principal_transform = axes
+    return result
 
 
 class StripModel:
@@ -180,7 +198,7 @@ class StripModel:
                 geo.append(weight * t * transform.T @ (np.outer(v, v) + np.outer(f, f)) @ transform)
             self.geometric.append((ix, np.asarray(geo)))
 
-    def curve(self, stress):
+    def curve(self, stress, mode_count=1):
         geometric = np.zeros_like(self.elastic[0])
         for (ix, matrices), sig in zip(self.geometric, stress.reshape(-1, 4)):
             geometric[ix, ix] += np.einsum("i,ijk->jk", sig, matrices)
@@ -203,11 +221,21 @@ class StripModel:
                 return triangular(geometric @ triangular(vector, b"T"))
 
             operator = LinearOperator(geometric.shape, matvec=product, dtype=float)
-            maximum, mode = eigsh(operator, k=1, which="LA", v0=start, tol=1e-7)
-            if maximum[0] <= 0:
+            try:
+                maximum, modes = eigsh(operator, k=mode_count, which="LA", v0=start, tol=1e-7)
+            except ArpackNoConvergence as error:
+                maximum, modes = error.eigenvalues, error.eigenvectors
+                if maximum is None or modes is None or not len(maximum):
+                    raise
+            if not np.any(maximum > 0):
                 raise ValueError("Não foi encontrado modo elástico sob compressão.")
-            vector = triangular(mode[:, 0], b"T").reshape(-1, 4)
-            return float(1 / maximum[0]), self.mode(vector[:, 1:3])
+            results = []
+            for index in np.argsort(maximum)[::-1]:
+                if maximum[index] <= 0:
+                    continue
+                vector = triangular(modes[:, index], b"T").reshape(-1, 4)
+                results.append((float(1 / maximum[index]), self.mode(vector[:, 1:3])))
+            return results[0] if mode_count == 1 else results
 
         return at
 
@@ -226,36 +254,79 @@ class StripModel:
 
 
 @lru_cache(maxsize=256)
-def critical_loads(family, dimensions, elastic, nu, mirrored=False):
+def critical_loads(family, dimensions, elastic, nu, mirrored=False, distortional_length_mm=None):
     sec = section(family, dimensions, mirrored)
     strip = StripModel(sec, elastic, nu)
-    wavelength = np.geomspace(min(f[0] for f in sec.flats) / 2, 100 * np.ptp(sec.points, axis=0).max(), 85)
+    geometry = dict(dimensions)
+    equal_angle = family == "L Formado" and abs(geometry["d"] - geometry["bf"]) <= 1e-8 * max(
+        geometry["d"], geometry["bf"]
+    )
+    wavelength = np.geomspace(
+        min(f[0] for f in sec.flats) / 2,
+        100 * np.ptp(sec.points, axis=0).max(),
+        85,
+    )
     stress = [np.full(len(sec.samples), 1000 / sec.area)]
     for index in (1, 0):
         stress.extend(sign * 1e6 * sec.samples[:, index] / sec.inertia[index, index] for sign in (1, -1))
     out = []
     for state in stress:
-        solve = strip.curve(state)
-        rows = [solve(length) for length in wavelength]
+        solve = strip.curve(state, mode_count=8 if equal_angle else 1)
+
+        def local_mode(length):
+            candidates = solve(length)
+            if not equal_angle:
+                return candidates
+            # A single-angle section has only one longitudinal fold, so the
+            # usual fold-displacement test also accepts global flexural modes.
+            # Identify local buckling from relative plate deformation and
+            # search the higher eigenmodes that the first-mode-only sweep hid.
+            return min(
+                (candidate for candidate in candidates if candidate[1][0] >= 0.15),
+                key=lambda candidate: candidate[0],
+                default=(float("inf"), (0.0, 1.0)),
+            )
+
+        rows = [local_mode(length) for length in wavelength]
         local, distortional = [], []
         local_wave = 0.0
         for i in range(1, len(rows) - 1):
+            if equal_angle and (
+                not isfinite(rows[i - 1][0])
+                or not isfinite(rows[i][0])
+                or not isfinite(rows[i + 1][0])
+            ):
+                continue
             if rows[i][0] >= min(rows[i - 1][0], rows[i + 1][0]):
                 continue
             optimum = minimize_scalar(
-                lambda x, solve=solve: solve(np.exp(x))[0],
+                lambda x, local_mode=local_mode: local_mode(np.exp(x))[0],
                 bounds=np.log(wavelength[[i - 1, i + 1]]),
                 method="bounded",
                 options={"xatol": 0.002},
             )
-            value, (deform, fold) = solve(np.exp(optimum.x))
-            if fold < 0.35:
+            value, (deform, fold) = local_mode(np.exp(optimum.x))
+            if isfinite(value) and (
+                equal_angle or fold < 0.35 or (family == "L Formado" and deform >= 0.15)
+            ):
                 local.append(value)
                 local_wave = max(local_wave, np.exp(optimum.x))
             elif deform >= 0.15 and family in LIPPED:
-                distortional.append(value)
+                distortional.append((value, np.exp(optimum.x)))
                 local_wave = max(local_wave, np.exp(optimum.x))
-        local_value = min(local or distortional, default=None)
+        if equal_angle:
+            if isfinite(rows[0][0]) and rows[0][0] < rows[1][0]:
+                optimum = minimize_scalar(
+                    lambda x: local_mode(np.exp(x))[0],
+                    bounds=np.log(wavelength[:2]),
+                    method="bounded",
+                    options={"xatol": 0.002},
+                )
+                value, _mode = local_mode(np.exp(optimum.x))
+                if isfinite(value):
+                    local.append(value)
+                    local_wave = max(local_wave, np.exp(optimum.x))
+        local_value = min(local, default=None)
         if not distortional and family in LIPPED:
             for i, (value, (deform, fold)) in enumerate(rows):
                 if wavelength[i] <= local_wave:
@@ -270,7 +341,12 @@ def critical_loads(family, dimensions, elastic, nu, mirrored=False):
                             hi = middle
                         else:
                             lo = middle
-                    distortional.append(solve(hi)[0])
+                    distortional.append((solve(hi)[0], hi))
                     break
-        out.append((local_value, min(distortional, default=None)))
+        dist_value = None
+        if distortional:
+            dist_value, dist_wave = min(distortional, key=lambda item: item[0])
+            if distortional_length_mm is not None and distortional_length_mm < dist_wave:
+                dist_value = solve(distortional_length_mm)[0]
+        out.append((local_value, dist_value))
     return tuple(out)

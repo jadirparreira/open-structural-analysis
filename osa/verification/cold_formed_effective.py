@@ -24,6 +24,26 @@ def _reverse(spans, width):
     return [(width - b, width - a) for a, b in reversed(spans)]
 
 
+def _lip_stiffener_ratio(width, lip, t, e, stress):
+    """Return Is/Ia for a simple edge stiffener at its maximum compression."""
+    slenderness = width / t / 0.623 * sqrt(stress / e)
+    if slenderness <= 0.673:
+        return 1.0, slenderness, False
+    clipped = lip / width > 0.8
+    inertia = t * lip**3 / 12
+    required = t**4 * min(399 * max(0.0, 0.487 * slenderness - 0.328) ** 3, 56 * slenderness + 5)
+    ratio = min(1.0, inertia / required) if required > 0 else 1.0
+    return ratio, slenderness, clipped
+
+
+def _trace_warning(trace, warning):
+    if trace is None:
+        return
+    warnings = trace.setdefault("warnings", [])
+    if warning not in warnings:
+        warnings.append(warning)
+
+
 def _plate_width(width, t, e, stresses, free_edge):
     first, second = stresses
     if max(stresses) <= 0:
@@ -72,22 +92,38 @@ def effective_properties(sec, e, uniform, gradient, axis, lip, *, trace=None):
         free = 0 if i == 0 else 1 if i == len(starts) - 1 else None
         widths.append(_plate_width(width, t, e, stress, free))
 
+    gradient_lips = set()
     if lip:
         for flange, edge in ((1, 0), (len(starts) - 2, len(starts) - 1)):
             stress = max(stresses[flange])
             if stress <= 0:
                 continue
-            if abs(np.diff(stresses[flange])[0]) > 1e-6 * max(abs(stresses[flange])):
-                raise WidthMethodLimit("tensão não uniforme na chapa com enrijecedor de borda")
             b, d = sec.flats[flange][0], sec.flats[edge][0]
+            nonuniform = abs(np.diff(stresses[flange])[0]) > 1e-6 * max(abs(stresses[flange]))
+            if nonuniform:
+                ratio, slenderness, clipped = _lip_stiffener_ratio(b, d, t, e, stress)
+                free = 0 if edge == 0 else 1
+                widths[flange] = _plate_width(b, t, e, stresses[flange], None if ratio >= 1 else free)
+                gradient_lips.add(edge)
+                treatment = "AA" if ratio >= 1 else "AL"
+                _trace_warning(
+                    trace,
+                    f"chapa com enrijecedor de borda sob tensão não uniforme tratada como {treatment} pela razão Is/Ia (hipótese do método)",
+                )
+                if clipped:
+                    _trace_warning(trace, "relação D/b limitada a 0,8 no cálculo do enrijecedor de borda")
+                width = sum(v - u for u, v in widths[edge])
+                widths[edge] = [(d - width, d)] if edge == 0 else [(0.0, width)]
+                continue
             slenderness = b / t / 0.623 * sqrt(stress / e)
             ratio = 1.0
             if slenderness > 0.673:
                 if lip / b > 0.8:
-                    raise WidthMethodLimit("relação D/b acima de 0,8")
+                    _trace_warning(trace, "relação D/b limitada a 0,8 no cálculo do enrijecedor de borda")
                 required = t**4 * min(399 * (0.487 * slenderness - 0.328) ** 3, 56 * slenderness + 5)
                 ratio = min(1.0, t * d**3 / (12 * required)) if required > 0 else 1.0
-                coefficient = 3.57 if lip / b <= 0.25 else 4.82 - 5 * lip / b
+                ratio_db = min(lip / b, 0.8)
+                coefficient = 3.57 if ratio_db <= 0.25 else 4.82 - 5 * ratio_db
                 k = min(4.0, 0.43 + coefficient * ratio ** max(1 / 3, 0.582 - 0.122 * slenderness))
                 effective = b * _plate_factor(b, t, k, e, stress)
                 beside_lip = ratio * effective / 2
@@ -95,7 +131,8 @@ def effective_properties(sec, e, uniform, gradient, axis, lip, *, trace=None):
                     spans = [(0.0, beside_lip), (b - effective + beside_lip, b)]
                     widths[flange] = spans if edge == 0 else _reverse(spans, b)
             width = sum(v - u for u, v in widths[edge]) * ratio
-            widths[edge] = [(d - width, d)] if edge == 0 else [(0.0, width)]
+            if edge not in gradient_lips:
+                widths[edge] = [(d - width, d)] if edge == 0 else [(0.0, width)]
 
     if trace is not None:
         trace["plates"] = [

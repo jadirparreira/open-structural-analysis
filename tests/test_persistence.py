@@ -147,6 +147,10 @@ def test_member_calculation_property_overrides_round_trip_and_legacy_models_defa
     model.add_bar("B1", "N1", "N2")
     model.update_bar_calculation_property("B1", "Lb", 1.25)
     model.update_bar_calculation_property("B1", "Cb", 1.7)
+    model.update_bar_calculation_property("B1", "Lm", 0.45)
+    model.update_bar_calculation_property("B1", "kphi", 12.0)
+    model.update_bar_calculation_property("B1", "Cbx", 1.25)
+    model.update_bar_calculation_property("B1", "Cmy", 0.8)
 
     path = tmp_path / "calculation-properties.osa"
     model.save(path)
@@ -154,7 +158,8 @@ def test_member_calculation_property_overrides_round_trip_and_legacy_models_defa
     restored.load(path)
 
     assert dict(restored.bars["B1"].calculation_property_overrides) == {
-        "Lb": 1.25, "Cb": 1.7,
+        "Lb": 1.25, "Cb": 1.7, "Lm": 0.45, "kphi": 12.0,
+        "Cbx": 1.25, "Cmy": 0.8,
     }
     legacy = {
         "format": "open-structural-analysis/v2",

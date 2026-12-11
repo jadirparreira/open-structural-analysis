@@ -93,11 +93,40 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             self.model.bars[name].section in {"C Formado", "Z90 Formado"} for name in names
         ))
         if names and all(self.model.bars[name].section in FAMILIES for name in names):
-            values = [dict(self.model.bars[name].calculation_property_overrides).get("Cb", 1.) for name in names]
-            self.fields["Cb"].setText(self._uniform(values))
+            unequal_angle = any(
+                self.model.bars[name].section == "L Formado"
+                and (geometry := self.model.bars[name].geometry_dict()).get("d") is not None
+                and geometry.get("bf") is not None
+                and abs(geometry["d"] - geometry["bf"])
+                > 1e-8 * max(geometry["d"], geometry["bf"])
+                for name in names
+            )
+            if unequal_angle:
+                self.fields["Cb"].setText("Não aplicável")
+                self.labels["Cb"].setText("C<sub>b</sub>")
+                self.cb_button.setEnabled(False)
+                self.cb_button.setToolTip("A verificação de FLT não se aplica à cantoneira de abas desiguais.")
+                return
+            pairs = []
+            for name in names:
+                overrides = dict(self.model.bars[name].calculation_property_overrides)
+                base = overrides.get("Cb", 1.0)
+                pairs.append((overrides.get("Cbx", base), overrides.get("Cby", base)))
+            if any(pair != pairs[0] for pair in pairs[1:]):
+                value = "Variado"
+            elif abs(pairs[0][0] - pairs[0][1]) < 1e-12:
+                value = CalculatorSectionProperties._format(pairs[0][0])
+            else:
+                value = (
+                    f"x: {CalculatorSectionProperties._format(pairs[0][0])} · "
+                    f"y: {CalculatorSectionProperties._format(pairs[0][1])}"
+                )
+            self.fields["Cb"].setText(value)
+            self.labels["Cb"].setText("C<sub>b,x/y</sub>")
             self.cb_button.setEnabled(False)
-            self.cb_button.setToolTip("Cb da NBR 14762. Ajuste em Propriedades de Cálculo.")
+            self.cb_button.setToolTip("Fatores Cb da NBR 14762. Ajuste em Propriedades de Cálculo.")
             return
+        self.labels["Cb"].setText("C<sub>b</sub>")
         self.cb_button.setToolTip("Mostrar cálculo de Cb")
         self._cb_data = calculator_cb(self.model, names)
         self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))

@@ -19,6 +19,7 @@ from osa.verification.cold_formed_effective import (
 from osa.verification.cold_formed_panel import PanelRestraint
 from osa.verification.cold_formed_resistance import (
     distortional_compression_resistance,
+    distortional_critical_stress,
     global_compression_resistance,
     web_shear_resistance,
 )
@@ -64,7 +65,9 @@ def _euler(e, inertia, length):
 
 class Capacities:
     def __init__(
-        self, family, dims, mirrored, material, lengths, cb=1.0, spacing=0.0, net_area=None, panel=None, *, method="MRD"
+        self, family, dims, mirrored, material, lengths, cb=1.0, spacing=0.0, net_area=None, panel=None, *,
+        method="MRD", distortional_length_mm=None, rotational_spring_n=0.0,
+        cbx=None, cby=None, cmx=1.0, cmy=1.0,
     ):
         if method not in METHODS:
             raise ValueError("Método de verificação inválido.")
@@ -75,6 +78,22 @@ class Capacities:
         self._flexion = {}
         self.family = family
         self.sec = sec = section(family, dims, mirrored)
+        self.axis_transform = sec.principal_transform
+        self.notes = []
+        if distortional_length_mm is not None and (
+            not isfinite(distortional_length_mm) or distortional_length_mm <= 0
+        ):
+            raise ValueError("O comprimento entre contenções distorcionais deve ser positivo.")
+        if not isfinite(rotational_spring_n) or rotational_spring_n < 0:
+            raise ValueError("A rigidez rotacional distorcional deve ser não negativa.")
+        self.distortional_length_mm = distortional_length_mm
+        self.rotational_spring_n = rotational_spring_n
+        if family not in LIPPED and (distortional_length_mm is not None or rotational_spring_n > 0):
+            self.notes.append("Os parâmetros de contenção distorcional não se aplicam a esta seção.")
+        if family == "L Formado" and abs(self.geometry["d"] - self.geometry["bf"]) <= 1e-8 * max(
+            self.geometry["d"], self.geometry["bf"]
+        ):
+            self.notes.append("Cantoneira de abas iguais verificada nos eixos principais; momentos e cortantes foram transformados para essa base.")
         e, g, nu, _, fy, fu = material
         e, g, fy, fu = (v / 1000 for v in (e, g, fy, fu))
         if min(e, g, fy, fu) <= 0 or not 0 < nu < 0.5:
@@ -84,8 +103,15 @@ class Capacities:
         self.fu = fu
         self.net_area = net_area or sec.area
         self.elastic = e
+        self.shear_modulus = g
         self.poisson = nu
         self.cb = cb
+        self.cbs = (cb if cbx is None else cbx, cb if cby is None else cby)
+        self.cms = (cmx, cmy)
+        if any(not isfinite(value) or value < 1.0 for value in self.cbs):
+            raise ValueError("Os fatores Cb devem ser finitos e maiores ou iguais a 1,0.")
+        if any(not isfinite(value) or value <= 0 for value in self.cms):
+            raise ValueError("Os fatores Cm devem ser finitos e maiores que zero.")
         self.panel = panel
         self.panel_factor = (
             None
@@ -97,7 +123,13 @@ class Capacities:
                 fy,
             )
         )
-        self.nc_local, *self.mc = critical_loads(family, dims, e, nu, mirrored)
+        self.nc_local, *self.mc = critical_loads(
+            family, dims, e, nu, mirrored, distortional_length_mm
+        )
+        if rotational_spring_n > 0 and any(dist is not None for _local, dist in self.mc):
+            self.notes.append(
+                "A rigidez kφ foi aplicada à formulação analítica distorcional; modos obtidos apenas por faixas finitas não incluem essa mola."
+            )
         ly, lz, lt, lb = (1000 * lengths[key] for key in ("Ly", "Lz", "Lt", "Lb"))
         # Axis vectors are in cross-section y/z coordinates; inertia equals
         # the second moment of the coordinate perpendicular to the axis.
@@ -132,38 +164,83 @@ class Capacities:
         inverse_sqrt = np.diag([1 / sqrt(n_major), 1 / sqrt(n_minor), 1 / sqrt(n_torsion)])
         ne = 1 / eigh(inverse_sqrt @ metric @ inverse_sqrt, eigvals_only=True)[-1] / 1000
         nominal = global_compression_resistance(sec.area, sec.area, fy, ne) * 1.2
-        local, dist = self.nc_local
+        local, dist_fsm = self.nc_local
         compression_method, fallback = method, ""
         width_trace = {}
+        local_source = "faixas finitas" if local is not None else None
         if method == "MSE":
-            stress = tabulated_local_stress(family, self.geometry, e, nu)
-            if stress is not None:
-                local = stress * sec.area / 1000
+            if local is None:
+                stress = tabulated_local_stress(family, self.geometry, e, nu)
+                if stress is not None:
+                    local = stress * sec.area / 1000
+                    local_source = "coeficiente tabulado"
         if method == "MLE":
             try:
                 area, *_ = effective_properties(sec, e, nominal * 1000 / sec.area, 0.0, 1, self.lip, trace=width_trace)
                 resistance = nominal * area / sec.area
             except WidthMethodLimit as error:
                 compression_method, fallback = "MRD", str(error)
-        if compression_method != "MLE":
+        compression_unavailable = ""
+        if compression_method != "MLE" and local is None:
+            resistance = None
+            area = sec.area
+            compression_unavailable = (
+                f"Não foi encontrado esforço crítico local para aplicar o método {compression_method}."
+            )
+        elif compression_method != "MLE":
             resistance = _local(nominal, local)
             area = sec.area * resistance / nominal
-        if compression_method != "MRD" and distortional_exempt(family, self.geometry):
+        compression_dist_exempt = compression_method != "MRD" and distortional_exempt(family, self.geometry)
+        dist_fcrd = None if compression_dist_exempt else distortional_critical_stress(
+            family, self.geometry, sec.thickness, e, g, nu,
+            restraint_length_mm=distortional_length_mm,
+            rotational_spring_n=rotational_spring_n,
+        )
+        if compression_dist_exempt:
             dist = None
-        global_rd = resistance / 1.2
+            dist_source = "dispensada pelos limites geométricos"
+        elif dist_fsm is not None and rotational_spring_n <= 0:
+            dist = dist_fsm
+            dist_source = "faixas finitas"
+        elif dist_fcrd is not None:
+            dist = sec.area * dist_fcrd / 1000
+            dist_source = "formulação analítica de instabilidade distorcional"
+        else:
+            dist = dist_fsm
+            dist_source = "faixas finitas" if dist is not None else None
+        if family == "Cartola Formado" and dist_fcrd is not None and (dist_fsm is None or rotational_spring_n > 0):
+            self.notes.append(
+                "A flambagem distorcional da cartola usa uma idealização de seção com mesa e enrijecedor; confirme o modo por análise elástica."
+            )
+        if rotational_spring_n > 0 and dist_fcrd is not None:
+            self.notes.append("A rigidez kφ informada foi incluída na formulação analítica distorcional em compressão.")
+        if dist is None and family in {"C Formado", "Z90 Formado", "Cartola Formado"} and not compression_dist_exempt:
+            compression_unavailable = " ".join(part for part in (
+                compression_unavailable,
+                "A flambagem distorcional não foi identificada e não há resultado analítico aplicável.",
+            ) if part)
+        self.notes.extend(width_trace.get("warnings", ()))
+        global_rd = resistance / 1.2 if resistance is not None else None
         dist_rd = distortional_compression_resistance(sec.area, fy, dist) if dist else None
-        self.nc = min(global_rd, dist_rd if dist_rd is not None else inf)
+        self.nc = None if resistance is None or compression_unavailable else min(
+            global_rd, dist_rd if dist_rd is not None else inf
+        )
         self.compression = {
             "method": compression_method,
             "fallback": fallback,
+            "unavailable": compression_unavailable,
             "Aef_mm2": float(area) if compression_method != "MRD" else None,
             "width_trace": width_trace if compression_method == "MLE" else None,
             "N_local_kn": local if compression_method != "MLE" else None,
+            "N_local_source": local_source if compression_method != "MLE" else None,
             "N_dist_kn": dist,
+            "N_dist_source": dist_source,
+            "N_dist_fsm_kn": dist_fsm,
+            "Fcr_dist_mpa": dist_fcrd,
             "Ag_mm2": sec.area,
             "fy_mpa": fy,
             "N_Re_kn": float(nominal),
-            "Nc_global_rd_kn": float(global_rd),
+            "Nc_global_rd_kn": float(global_rd) if global_rd is not None else None,
             "Nc_dist_rd_kn": dist_rd,
         }
         self.ne = ne
@@ -173,16 +250,33 @@ class Capacities:
         self.ne_minor_ltb = _euler(e, values[0], minor_ltb)
         self.nt_ltb = (_euler(e, sec.warping, lb) + g * sec.torsion) / r0**2
         self.ny_ltb = _euler(e, sec.inertia[1, 1], lb)
+        self.nz_ltb = _euler(e, sec.inertia[0, 0], lb)
+        if family == "Z90 Formado":
+            self.ne_minor_ltb = self.nz_ltb
         self.v = [0.0, 0.0]
         self.shear_plates = ([], [])
         self.stiffened = False
-        for h, direction, free in sec.flats:
+        if family == "L Formado":
+            leg_plates = []
+            for h, _direction, _free in sec.flats:
+                rd = web_shear_resistance(h, sec.thickness, fy, e, 1.2)
+                leg_plates.append({
+                    "h_mm": float(h), "t_mm": sec.thickness, "kv": 1.2,
+                    "fy_mpa": fy, "E_mpa": e, "V_Rd_kn": float(rd),
+                })
+            governing = min(leg_plates, key=lambda plate: plate["V_Rd_kn"])
+            self.v = [governing["V_Rd_kn"], governing["V_Rd_kn"]]
+            self.shear_plates = ([governing.copy()], [governing.copy()])
+        for h, direction, free in (() if family == "L Formado" else sec.flats):
             axis = 0 if abs(direction[0]) > 0.9 else 1
             kv = 5.0
             if free:
-                if family != "L Formado" or h / sec.thickness > 1.08 * sqrt(0.43 * e / fy):
+                if family in {"U Formado", "L Formado"}:
+                    kv = 1.2
+                elif family == "Z Formado":
+                    kv = 5.0
+                else:
                     continue
-                kv = 0.43
             if axis == 1 and not free and 0 < spacing / h <= min(3.0, (260 * sec.thickness / h) ** 2):
                 kv += 5 / (spacing / h) ** 2
                 self.stiffened = True
@@ -216,11 +310,42 @@ class Capacities:
         inertia = sec.inertia[coordinate, coordinate]
         my = self.fy * inertia / max(abs(fibres)) / 1e6
         mc = self.fy * inertia / max(fibres) / 1e6
-        local, dist = self.mc[2 * axis + (sign < 0)]
+        local, dist_fsm = self.mc[2 * axis + (sign < 0)]
+        dist = dist_fsm
         me = self._critical_moment(axis, sign)
         method, fallback = self.method, ""
+        local_source = "faixas finitas" if local is not None else None
         width_yield, width_ltb = {}, {}
+        distortional_source = "faixas finitas" if dist is not None else None
+        distortional_fcrd = None
+        analytical_distortion_applies = (
+            axis == 0
+            and (
+                self.family in {"C Formado", "Z90 Formado"}
+                or (self.family == "Cartola Formado" and sign < 0)
+            )
+        )
+        if axis == 0 and self.family == "Cartola Formado" and sign > 0:
+            dist = None
+            distortional_source = "dispensada: mesas tracionadas"
+        if analytical_distortion_applies and (dist is None or self.rotational_spring_n > 0):
+            distortional_fcrd = distortional_critical_stress(
+                self.family, self.geometry, sec.thickness, self.elastic, self.shear_modulus,
+                self.poisson, bending=True,
+                restraint_length_mm=self.distortional_length_mm,
+                rotational_spring_n=self.rotational_spring_n,
+            )
+            if distortional_fcrd is not None:
+                dist = distortional_fcrd * inertia / max(fibres) / 1e6
+                distortional_source = "formulação analítica de instabilidade distorcional"
+                if self.rotational_spring_n > 0:
+                    self.notes.append("A rigidez kφ informada foi incluída na formulação analítica distorcional em flexão.")
+                if self.family == "Cartola Formado":
+                    self.notes.append(
+                        "A flambagem distorcional da cartola usa uma idealização de seção com mesa e enrijecedor; confirme o modo por análise elástica."
+                    )
         chi = _bending_global(sqrt(mc / me)) if me else 1.0
+        unavailable = ""
         if method == "MLE":
             try:
                 w_yield = effective_modulus(
@@ -234,44 +359,82 @@ class Capacities:
                 rd = min(rd_local, rd_ltb)
             except WidthMethodLimit as error:
                 method, fallback = "MRD", str(error)
+                local_source = "faixas finitas" if local is not None else None
         if method == "MSE":
-            stress = (
-                tabulated_local_stress(self.family, self.geometry, self.elastic, self.poisson, True)
-                if axis == 0
-                else None
-            )
-            if stress is not None:
-                local = stress * mc / self.fy
-            rd_local = my / 1.1 * (section_factor(sqrt(my / local)) if local else 1.0)
-            rd_ltb = chi * mc / 1.1 * (section_factor(sqrt(chi * mc / local)) if local else 1.0)
-            rd = min(rd_local, rd_ltb)
+            if local is None and axis == 0:
+                stress = tabulated_local_stress(
+                    self.family, self.geometry, self.elastic, self.poisson, True
+                )
+                if stress is not None:
+                    local = stress * mc / self.fy
+                    local_source = "coeficiente tabulado"
+            if local is None:
+                unavailable = f"Não foi encontrado momento crítico local para aplicar o método MSE neste eixo."
+                rd_local = rd_ltb = rd = None
+            else:
+                rd_local = my / 1.1 * section_factor(sqrt(my / local))
+                rd_ltb = chi * mc / 1.1 * section_factor(sqrt(chi * mc / local))
+                rd = min(rd_local, rd_ltb)
         elif method == "MRD":
-            nominal = my * _bending_global(sqrt(my / me)) if me else my
-            rd_local = _local(my, local) / 1.1
-            rd = rd_ltb = _local(nominal, local) / 1.1
+            if local is None and axis == 0:
+                stress = tabulated_local_stress(
+                    self.family, self.geometry, self.elastic, self.poisson, True
+                )
+                if stress is not None:
+                    local = stress * mc / self.fy
+                    local_source = "coeficiente tabulado"
+            if local is None:
+                unavailable = "Não foi encontrado momento crítico local para aplicar o método MRD neste eixo."
+                rd_local = rd_ltb = rd = None
+            else:
+                nominal = my * _bending_global(sqrt(my / me)) if me else my
+                rd_local = _local(my, local) / 1.1
+                rd = rd_ltb = _local(nominal, local) / 1.1
         panel_rd = None
-        if self.panel_applies(axis, sign):
+        if self.panel_applies(axis, sign) and rd_local is not None:
             rd = panel_rd = self.panel_factor * rd_local
         if axis == 0 and method != "MRD" and distortional_exempt(self.family, self.geometry, True):
             dist = None
+            distortional_source = "dispensada pelos limites geométricos"
+        distortion_required = (
+            axis == 0 and self.family in {"C Formado", "Z90 Formado"}
+        ) or (axis == 0 and self.family == "Cartola Formado" and sign < 0) or (
+            axis == 1 and self.family in {"C Formado", "Z90 Formado", "Cartola Formado"}
+        )
+        if (
+            dist is None
+            and distortion_required
+            and not (axis == 0 and method != "MRD" and distortional_exempt(self.family, self.geometry, True))
+        ):
+            distortional_unavailable = "A flambagem distorcional não foi identificada neste eixo e não há resultado analítico aplicável."
+            unavailable = " ".join(part for part in (unavailable, distortional_unavailable) if part)
         dist_rd = float(my * section_factor(sqrt(my / dist)) / 1.1) if dist else None
-        if dist_rd is not None:
+        if dist_rd is not None and rd is not None:
             rd = min(rd, dist_rd)
+        if method == "MLE":
+            self.notes.extend(width_yield.get("warnings", ()))
+            self.notes.extend(width_ltb.get("warnings", ()))
         self._flexion[axis, sign] = {
             "method": method,
             "fallback": fallback,
-            "Wef_mm3": float(rd_local * 1.1e6 / self.fy) if method != "MRD" else None,
+            "unavailable": unavailable,
+            "Wef_mm3": float(rd_local * 1.1e6 / self.fy) if method != "MRD" and rd_local is not None else None,
             "M_local_kn_m": local if method != "MLE" else None,
+            "M_local_source": local_source,
             "M_dist_kn_m": dist,
+            "M_dist_source": distortional_source,
+            "Fcr_dist_mpa": distortional_fcrd,
             "Me_kn_m": float(me) if me is not None and isfinite(me) else None,
             "fator_R": self.panel_factor if panel_rd is not None else None,
             "fy_mpa": self.fy,
             "M_yield_kn_m": float(my),
             "M_comp_kn_m": float(mc),
+            "Cb": float(self.cbs[axis]),
+            "Cm": float(self.cms[axis]),
             "Wg_mm3": float(my * 1e6 / self.fy),
             "chi_flt": float(_bending_global(sqrt(my / me)) if me and method == "MRD" else chi),
-            "M_local_rd_kn_m": float(rd_local),
-            "M_stability_rd_kn_m": float(rd_ltb),
+            "M_local_rd_kn_m": float(rd_local) if rd_local is not None else None,
+            "M_stability_rd_kn_m": float(rd_ltb) if rd_ltb is not None else None,
             "M_panel_rd_kn_m": float(panel_rd) if panel_rd is not None else None,
             "M_dist_rd_kn_m": dist_rd,
             "Wcef_mm3": float(w_ltb) if method == "MLE" else None,
@@ -284,17 +447,20 @@ class Capacities:
         return axis == 0 and self.panel_factor is not None and self.panel.flange * sign < 0
 
     def _critical_moment(self, axis, sign):
-        if self.family == "L Formado":
+        cb = self.cbs[axis]
+        if self.family == "L Formado" and abs(self.geometry["d"] - self.geometry["bf"]) > 1e-8 * max(
+            self.geometry["d"], self.geometry["bf"]
+        ):
             return None
         if self.family.startswith("Z"):
             if axis:
                 return inf if self.sec.inertia[1, 1] > self.sec.inertia[0, 0] else None
-            return 0.5 * self.cb * self.r0 * sqrt(self.ne_minor_ltb * self.nt_ltb) / 1e6
+            return 0.5 * cb * self.r0 * sqrt(self.ne_minor_ltb * self.nt_ltb) / 1e6
         symmetry_axis = int(self.family == "Cartola Formado")
         if axis == symmetry_axis:
-            perpendicular = self.nz if axis == 0 else self.ny_ltb
-            return self.cb * self.r0 * sqrt(perpendicular * self.nt_ltb) / 1e6
-        ns = self.ny if symmetry_axis == 0 else self.nz
+            perpendicular = self.nz_ltb if axis == 0 else self.ny_ltb
+            return cb * self.r0 * sqrt(perpendicular * self.nt_ltb) / 1e6
+        ns = self.ny_ltb if symmetry_axis == 0 else self.nz_ltb
         coordinate = 1 - axis
         s = self.sec
         offset = s.shear_center[coordinate]
@@ -305,7 +471,7 @@ class Capacities:
         ) + abs(offset)
         cs = 1 if sign * offset > 0 else -1
         root = sqrt(j * j + self.r0**2 * self.nt_ltb / ns)
-        return self.r0**2 * self.nt_ltb / (root - cs * j) / 1e6
+        return self.r0**2 * self.nt_ltb / (root - cs * j) / self.cms[axis] / 1e6
 
     def width_check(self, n, my):
         ratios = []
@@ -334,10 +500,12 @@ def _check(key, demand, resistance=None, detail="", **parameters):
     utilization = float(demand / resistance) if resistance and demand is not None else None
     if utilization is not None and utilization > 1:
         status = "checked"
+    elif detail or (demand is not None and demand > 0.001 and utilization is None):
+        status = "not_checked"
     elif demand is None or demand <= 0.001:
         status = "not_applicable"
     else:
-        status = "not_checked" if detail or utilization is None else "checked"
+        status = "checked"
     demand = float(demand) if demand is not None else None
     resistance = float(resistance) if resistance is not None else None
     if rd_key:
@@ -358,28 +526,50 @@ def sample_checks(cap, sample):
     n, my, mz, vy, vz = (float(sample.get(k, 0.0)) for k in ("axial", "moment_y", "moment_z", "shear_y", "shear_z"))
     if not all(isfinite(v) for v in (n, my, mz, vy, vz)):
         raise ValueError("Esforços de cálculo não finitos.")
+    my, mz = cap.axis_transform.T @ np.array([my, mz])
+    vy, vz = cap.axis_transform.T @ np.array([vy, vz])
     fy, fy_local, me_y = cap.moment(0, 1 if my >= 0 else -1)
     fz, fz_local, me_z = cap.moment(1, 1 if mz >= 0 else -1)
+    fy_data = cap.flexion_parameters(0, 1 if my >= 0 else -1)
+    fz_data = cap.flexion_parameters(1, 1 if mz >= 0 else -1)
     t = cap.tension
     nt = t.resistance_kn
     missing_ltb = "A flambagem lateral com torção requer verificação específica neste eixo."
-    notes = missing_ltb if abs(my) > 0.001 and me_y is None or abs(mz) > 0.001 and me_z is None else ""
-    bend = abs(my) / fy + abs(mz) / fz
-    ratios = {"My_sd": abs(my), "Mz_sd": abs(mz), "My_rd": float(fy), "Mz_rd": float(fz)}
+    error_y = " ".join(part for part in (
+        fy_data.get("unavailable", ""), missing_ltb if abs(my) > 0.001 and me_y is None else ""
+    ) if part)
+    error_z = " ".join(part for part in (
+        fz_data.get("unavailable", ""), missing_ltb if abs(mz) > 0.001 and me_z is None else ""
+    ) if part)
+    bend = (abs(my) / fy + abs(mz) / fz) if fy and fz else None
+    ratios = {
+        "My_sd": abs(my), "Mz_sd": abs(mz),
+        "My_rd": float(fy) if fy is not None else None,
+        "Mz_rd": float(fz) if fz is not None else None,
+    }
     interaction = []
+    interaction_unavailable = False
     for axis, moment, local_rd, force, shear, stiffened in (
         ("y", abs(my), fy_local, abs(vz), cap.v[1], cap.stiffened),
         ("z", abs(mz), fz_local, abs(vy), cap.v[0], False),
     ):
         if shear:
-            m_ratio, v_ratio = moment / local_rd, force / shear
+            if moment > 0.001 and local_rd is None:
+                interaction_unavailable = True
+                interaction.append({
+                    "axis": axis, "M_sd": moment, "M_rd": None, "V_sd": force,
+                    "V_rd": float(shear), "stiffened": stiffened, "applies": True,
+                    "ratio": None,
+                })
+                continue
+            m_ratio, v_ratio = (moment / local_rd if moment > 0.001 else 0.0), force / shear
             applies = not stiffened or (m_ratio > 0.5 and v_ratio > 0.7)
             value = ((0.6 * m_ratio + v_ratio) / 1.3 if stiffened else m_ratio**2 + v_ratio**2) if applies else 0.0
             interaction.append(
                 {
                     "axis": axis,
                     "M_sd": moment,
-                    "M_rd": float(local_rd),
+                    "M_rd": float(local_rd) if local_rd is not None else None,
                     "V_sd": force,
                     "V_rd": float(shear),
                     "stiffened": stiffened,
@@ -388,6 +578,29 @@ def sample_checks(cap, sample):
                 }
             )
     bt_ratio, width, bt_limit = cap.width_check(n, my)
+    flexion_oblique_demand = bend if bend is not None and abs(my) > 0.001 and abs(mz) > 0.001 else 0.0
+    flexion_oblique_detail = "" if bend is not None else (error_y or error_z)
+    flexion_tension_demand = (
+        -n / nt + bend if n < -0.001 and bend is not None and bend > 0.001
+        else None if n < -0.001 and bend is None and (abs(my) > 0.001 or abs(mz) > 0.001)
+        else 0.0
+    )
+    flexion_compression_demand = (
+        n / cap.nc + bend if n > 0.001 and cap.nc and bend is not None and bend > 0.001
+        else None if n > 0.001 and bend is None and (abs(my) > 0.001 or abs(mz) > 0.001)
+        else None if n > 0.001 and cap.nc is None and (bend is not None and bend > 0.001)
+        else 0.0
+    )
+    flexion_compression_detail = " ".join(part for part in (
+        "Resistência à compressão indisponível para a interação." if n > 0.001 and cap.nc is None and bend and bend > 0.001 else "",
+        cap.compression.get("unavailable", "") if n > 0.001 and bend and bend > 0.001 else "",
+        error_y if abs(my) > 0.001 else "", error_z if abs(mz) > 0.001 else "",
+    ) if part)
+    flexion_tension_detail = " ".join(part for part in (
+        flexion_oblique_detail if flexion_tension_demand is None else "",
+        error_y if n < -0.001 and abs(my) > 0.001 else "",
+        error_z if n < -0.001 and abs(mz) > 0.001 else "",
+    ) if part)
     return {
         "axial_tension": _check(
             "axial_tension",
@@ -400,19 +613,23 @@ def sample_checks(cap, sample):
             Nt_escoamento_kn=t.gross_yield_kn,
             Nt_ruptura_kn=t.net_fracture_kn,
         ),
-        "axial_compression": _check("axial_compression", max(n, 0), cap.nc, Ne_kn=cap.ne, **cap.compression),
+        "axial_compression": _check(
+            "axial_compression", max(n, 0), cap.nc,
+            cap.compression.get("unavailable", "") if n > 0.001 else "",
+            Ne_kn=cap.ne, **cap.compression,
+        ),
         "flexion_y": _check(
             "flexion_y",
             abs(my),
             fy,
-            missing_ltb if me_y is None else "",
+            error_y,
             **cap.flexion_parameters(0, 1 if my >= 0 else -1),
         ),
         "flexion_z": _check(
             "flexion_z",
             abs(mz),
             fz,
-            missing_ltb if me_z is None else "",
+            error_z,
             **cap.flexion_parameters(1, 1 if mz >= 0 else -1),
         ),
         "shear_y": _check(
@@ -430,28 +647,32 @@ def sample_checks(cap, sample):
             plates=cap.shear_plates[1],
         ),
         "flexao_obliqua": _check(
-            "flexao_obliqua", bend if abs(my) > 0.001 and abs(mz) > 0.001 else 0, 1.0, notes, **ratios
+            "flexao_obliqua", flexion_oblique_demand, 1.0, flexion_oblique_detail, **ratios
         ),
         "flexotracao": _check(
             "flexotracao",
-            -n / nt + bend if n < -0.001 and bend > 0.001 else 0,
+            flexion_tension_demand,
             1.0,
-            notes,
+            flexion_tension_detail,
             N_sd=max(-n, 0),
             N_rd=nt,
             **ratios,
         ),
         "flexocompressao": _check(
             "flexocompressao",
-            n / cap.nc + bend if n > 0.001 and bend > 0.001 else 0,
+            flexion_compression_demand,
             1.0,
-            notes,
+            flexion_compression_detail,
             N_sd=max(n, 0),
             N_rd=cap.nc,
             **ratios,
         ),
         "moment_shear": _check(
-            "moment_shear", max((row["ratio"] for row in interaction), default=0.0), 1.0, pairs=interaction
+            "moment_shear",
+            None if interaction_unavailable else max((row["ratio"] for row in interaction), default=0.0),
+            1.0,
+            "Momento resistente local indisponível para a interação momento-cortante." if interaction_unavailable else "",
+            pairs=interaction,
         ),
         "width_thickness": _check(
             "width_thickness", bt_ratio, 1.0, b_mm=width, t_mm=cap.sec.thickness, bt_limit=bt_limit
@@ -505,17 +726,26 @@ def verify_formed(element, model, method="MRD"):
                 calculation_property(model, element, "F_relacao", 0.0),
             )
         )
+        distortional_length_mm = calculation_property(model, element, "Lm", None)
+        rotational_spring_n = calculation_property(model, element, "kphi", 0.0) * 1000.0
+        cb = calculation_property(model, element, "Cb", 1.0)
         cap = Capacities(
             m.section,
             dims,
             m.section_mirrored,
             material,
             lengths,
-            calculation_property(model, element, "Cb", 1.0),
+            cb,
             calculation_property(model, element, "a_web", 0.0) * 1000,
             calculation_property(model, element, "An0", None),
             panel,
             method=method,
+            distortional_length_mm=(1000.0 * distortional_length_mm) if distortional_length_mm else None,
+            rotational_spring_n=rotational_spring_n,
+            cbx=calculation_property(model, element, "Cbx", cb),
+            cby=calculation_property(model, element, "Cby", cb),
+            cmx=calculation_property(model, element, "Cmx", 1.0),
+            cmy=calculation_property(model, element, "Cmy", 1.0),
         )
         for result in results:
             for name in element.member_names:
@@ -557,9 +787,11 @@ def verify_formed(element, model, method="MRD"):
         "standard": "NBR 14762:2010",
         "method": method,
         "lengths_m": lengths,
-        "notes": ["Anexo F fora do campo de aplicação. Flexão verificada sem contribuição do painel."]
-        if cap.panel is not None and cap.panel_factor is None
-        else [],
+        "notes": list(dict.fromkeys([
+            *( ["Anexo F fora do campo de aplicação. Flexão verificada sem contribuição do painel."]
+               if cap.panel is not None and cap.panel_factor is None else [] ),
+            *cap.notes,
+        ])),
     }
 
 

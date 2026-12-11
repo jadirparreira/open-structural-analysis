@@ -7738,8 +7738,12 @@ class StructureScene(QWidget):
             self.plotter.render()
 
     def refresh_utilization_thermometer(self) -> None:
-        if self._utilization_thermometer_visible and self._member_batch is not None:
+        refreshed_colors = self._utilization_thermometer_visible and self._member_batch is not None
+        if refreshed_colors:
             self.update_member_colors(self._member_batch.names)
+        self._sync_verification_identifier_labels()
+        if self._verification_identifier_visible() and not refreshed_colors:
+            self.plotter.render()
 
     def set_local_axes_visible(self, visible: bool) -> None:
         self._local_axes_visible = bool(visible)

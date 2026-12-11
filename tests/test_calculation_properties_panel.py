@@ -65,6 +65,37 @@ def test_calculation_properties_panel_saves_and_resets_manual_override():
     del app
 
 
+def test_lipped_formed_members_expose_and_save_distortional_restraints():
+    app = QApplication.instance() or QApplication([])
+    model = _model("C Formado")
+    model.update_member_profile("B1", "C 150", {"d": 150., "bf": 60., "c": 20., "t": 2.})
+    window = _PanelContext(model)
+    panel = CalculationPropertiesPanel(window)
+    window.refresh_selected_property_panel = lambda _section: panel.configure_for(("B1",))
+    panel.configure_for(("B1",))
+
+    for name in ("Lm", "kphi"):
+        assert panel._formed_inputs[name].isEnabled()
+        assert not panel._formed_inputs[name].parentWidget().parentWidget().isHidden()
+
+    panel._formed_inputs["Lm"].setValue(0.4)
+    panel._formed_inputs["Lm"].editingFinished.emit()
+    panel._formed_inputs["kphi"].setValue(12.0)
+    panel._formed_inputs["kphi"].editingFinished.emit()
+    panel._inputs["Cbx"].setValue(1.5)
+    panel._inputs["Cbx"].editingFinished.emit()
+    panel._inputs["Cmy"].setValue(1.2)
+    panel._inputs["Cmy"].editingFinished.emit()
+
+    assert dict(model.bars["B1"].calculation_property_overrides)["Lm"] == 0.4
+    assert dict(model.bars["B1"].calculation_property_overrides)["kphi"] == 12.0
+    assert dict(model.bars["B1"].calculation_property_overrides)["Cbx"] == 1.5
+    assert dict(model.bars["B1"].calculation_property_overrides)["Cmy"] == 1.2
+    panel.close()
+    window.close()
+    del app
+
+
 def test_calculation_properties_panel_uses_memorial_unbraced_lengths(monkeypatch):
     app = QApplication.instance() or QApplication([])
     window = _PanelContext(_model())
@@ -198,6 +229,7 @@ def test_calculation_properties_panel_sizes_to_show_its_fields():
     assert all(
         spin.mapTo(panel, spin.rect().bottomRight()).y() < panel.height()
         for spin in panel._inputs.values()
+        if not spin.parentWidget().parentWidget().isHidden()
     )
     assert panel.y() >= 0
     assert panel.y() + panel.height() <= window.height()
