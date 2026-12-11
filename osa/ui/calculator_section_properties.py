@@ -4,7 +4,10 @@ from math import isfinite, sqrt
 from typing import ClassVar
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy,
+    QStyledItemDelegate, QVBoxLayout, QWidget,
+)
 
 from osa.memorial_data import member_section_properties
 from osa.sections import calculate_section_properties
@@ -16,9 +19,20 @@ from .palettes import PaletteTooltip
 from .section_panel import SectionPanel
 
 
+class _CriticalMemberItemDelegate(QStyledItemDelegate):
+    """Bold the highest-utilization member only in the identity popup."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        font = option.font
+        font.setBold(bool(index.data(Qt.ItemDataRole.UserRole + 1)))
+        option.font = font
+
+
 class CalculatorSectionProperties(QFrame):
     section_changed = Signal(str)
     profile_changed = Signal(str, dict)
+    identity_changed = Signal(str)
 
     _DIMENSIONS: ClassVar[tuple] = (
         ("d", "d", "mm", "Altura total da seção"),
@@ -57,6 +71,8 @@ class CalculatorSectionProperties(QFrame):
             "border-radius: 6px; background: #ffffff; color: #57606a; }"
             "QComboBox::drop-down { width: 0; border: 0; }"
             "QComboBox::down-arrow { image: none; }"
+            "QLineEdit { min-height: 30px; padding: 2px 9px; border: 1px solid #d0d7de; "
+            "border-radius: 6px; background: #ffffff; color: #57606a; }"
         )
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -67,8 +83,23 @@ class CalculatorSectionProperties(QFrame):
         selectors = QGridLayout()
         selectors.setHorizontalSpacing(12)
         selectors.setVerticalSpacing(4)
-        selectors.setColumnStretch(0, 1)
-        selectors.setColumnStretch(1, 1)
+        for column in range(3):
+            selectors.setColumnStretch(column, 1)
+        self.identity_selector = CalculatorSelector(self)
+        self.identity_selector.setAccessibleName("Identidade da barra selecionada")
+        self.identity_selector.view().setItemDelegate(
+            _CriticalMemberItemDelegate(self.identity_selector.view())
+        )
+        self.identity_selector.currentIndexChanged.connect(self._identity_selected)
+        self.identity_value = QLineEdit(self)
+        self.identity_value.setReadOnly(True)
+        self.identity_value.setAccessibleName("Identidade da barra")
+        identity_label = QLabel("Identidade")
+        identity_label.setObjectName("propertySection")
+        identity_label.setBuddy(self.identity_selector)
+        selectors.addWidget(identity_label, 0, 0)
+        selectors.addWidget(self.identity_selector, 1, 0)
+        selectors.addWidget(self.identity_value, 1, 0)
         self.section_selector = CalculatorSelector(self)
         self.section_selector.setPlaceholderText("Indefinido")
         self.section_selector.setAccessibleName("Seção")
@@ -81,7 +112,7 @@ class CalculatorSectionProperties(QFrame):
         self.profile_selector.currentTextChanged.connect(self._profile_selected)
         for column, (name, selector) in enumerate((
             ("Seção", self.section_selector), ("Perfil", self.profile_selector),
-        )):
+        ), start=1):
             label = QLabel(name)
             label.setObjectName("propertySection")
             label.setBuddy(selector)
@@ -103,6 +134,40 @@ class CalculatorSectionProperties(QFrame):
         self._sections = None
         self._profiles = None
         self.configure_for(None)
+        self.configure_identity(())
+
+    def configure_identity(
+        self,
+        member_names,
+        selected_name: str | None = None,
+        critical_names=(),
+    ) -> str | None:
+        names = tuple(member_names)
+        grouped = len(names) > 1
+        self.identity_selector.setVisible(grouped)
+        self.identity_value.setVisible(not grouped)
+        if not grouped:
+            identity = names[0] if names else ""
+            self.identity_value.setText(identity)
+            return identity or None
+        critical = set(critical_names)
+        with QSignalBlocker(self.identity_selector):
+            self.identity_selector.clear()
+            for name in names:
+                self.identity_selector.addItem(name, name)
+                self.identity_selector.setItemData(
+                    self.identity_selector.count() - 1,
+                    name in critical,
+                    Qt.ItemDataRole.UserRole + 1,
+                )
+            index = self.identity_selector.findData(selected_name)
+            self.identity_selector.setCurrentIndex(index if index >= 0 else 0)
+        return self.identity_selector.currentData()
+
+    def _identity_selected(self, _index: int) -> None:
+        name = self.identity_selector.currentData()
+        if name:
+            self.identity_changed.emit(str(name))
 
     def configure_for(self, member) -> None:
         self._member = member

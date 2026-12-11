@@ -2637,6 +2637,26 @@ class CalculationMemorialDialog(QDialog):
         content = sections.get(key, "")
         # The accordion already supplies the block's title and clause.
         content = re.sub(r"^\s*<p\b[^>]*>.*?</p>", "", content, count=1, flags=re.DOTALL)
+        content = re.sub(
+            r"<p\b[^>]*>\s*Combinação(?:\s+governante)?:.*?</p>",
+            "",
+            content,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        from osa.verification.cold_formed_buckling import FAMILIES
+
+        if memory.get("profile_type") in FAMILIES:
+            check_result = memory.get(key) or {}
+        else:
+            verification_summary = memory.get("verification_summary") or {}
+            check_result = (
+                (verification_summary.get("slenderness_summary") or {})
+                if key == "slenderness"
+                else (verification_summary.get("checks") or {}).get(key, {})
+            )
+        combination = check_result.get("critical_combination") or "—"
+        context = f'<p style="margin:0 0 8px;color:#57606a">Combinação: {escape(str(combination))}</p>'
+        content = context + content
         return content, equations
 
     def _export_docx(self) -> None:

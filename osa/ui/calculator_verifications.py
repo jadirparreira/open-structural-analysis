@@ -484,11 +484,30 @@ class CalculatorVerifications(QFrame):
             layout.addWidget(accordion)
         self.configure_for(())
 
-    def configure_for(self, names):
-        self._names = tuple(name for name in names if name in self.model.bars)
+    def _result_for_names(self, names, group_members=()):
+        names = tuple(names)
+        if not names:
+            return None
+        if len(names) == 1:
+            result = self.model.verification_results.get(f"bar:{names[0]}")
+            if result is not None:
+                return result
+            group_names = tuple(group_members)
+            if not group_names:
+                group = self.model.verification_group_for(names[0])
+                group_names = tuple(group.get("members", ())) if group else ()
+            if len(group_names) > 1:
+                group_result = self.model.verification_results.get(f"group:{'|'.join(group_names)}", {})
+                result = (group_result.get("individual_results") or {}).get(names[0])
+                if result is not None:
+                    return result
         element = next((element for element in verification_elements(self.model)
-                        if set(element.member_names) == set(self._names)), None)
-        summary = self.model.verification_results.get(element.key) if element else None
+                        if set(element.member_names) == set(names)), None)
+        return self.model.verification_results.get(element.key) if element else None
+
+    def configure_for(self, names, *, group_members=()):
+        self._names = tuple(name for name in names if name in self.model.bars)
+        summary = self._result_for_names(self._names, group_members)
         result_token = id(summary)
         summary = summary or {}
         current = bool(self.model.analysis_results) and (
@@ -498,6 +517,7 @@ class CalculatorVerifications(QFrame):
         token = (
             self._names, self.model.revision, self.model.calculation_properties_revision,
             self.model.verification_group_revision, result_token,
+            tuple(group_members),
             tuple(id(result) for result in self.model.analysis_results),
         )
         if token == self._token:
@@ -518,7 +538,10 @@ class CalculatorVerifications(QFrame):
         supported = bool(members) and all(member.section in self._FAMILIES for member in members)
         self.verify_button.setEnabled(supported and current)
         try:
-            memory = calculation_memory(self.model, self._names) if supported else {}
+            memory = calculation_memory(
+                self.model, self._names,
+                individual=bool(group_members and len(self._names) == 1),
+            ) if supported else {}
         except (KeyError, TypeError, ValueError, ZeroDivisionError):
             memory = {"profile_type": members[0].section if members else ""}
         if not current:
@@ -552,9 +575,8 @@ class CalculatorVerifications(QFrame):
     def _method_changed(self, _index):
         if not self._names or self.method_selector.isHidden() or not self.verify_button.isEnabled():
             return
-        element = next((element for element in verification_elements(self.model)
-                        if set(element.member_names) == set(self._names)), None)
-        summary = self.model.verification_results.get(element.key, {}) if element else {}
+        summary = self._result_for_names(self._names)
+        summary = summary or {}
         method = self.method_selector.currentData()
         if summary and summary.get("method") != method:
             self.verify_requested.emit(self._names, method)

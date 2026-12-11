@@ -586,6 +586,8 @@ class StructureScene(QWidget):
         self._labels_visibility = {"node": True, "bar": True, "plate": True}
         self._verification_identifier_modes = {"name": False, "utilization": False}
         self._verification_palette_visible = False
+        self._verification_bars_grouped = True
+        self._verification_restore_solid_visibility: bool | None = None
         self._utilization_thermometer_visible = False
         self._solid_members_preference = False
         self._solid_members_visible = False
@@ -7432,7 +7434,7 @@ class StructureScene(QWidget):
         return points + normal * displacement
 
     def _bar_identifier_overlay_visible(self) -> bool:
-        """Route verification bar IDs through element labels so groups stay unified."""
+        """Route verification bar IDs through the verification element labels."""
         return bool(
             self._labels_visibility["bar"]
             and not self._verification_palette_visible
@@ -7475,16 +7477,11 @@ class StructureScene(QWidget):
             self._labels_visibility["bar"] and self._verification_palette_visible
         )
         for element in verification_elements(self._model):
-            if len(element.member_names) == 1:
-                member_name = element.member_names[0]
-                verification_name = self._model.verification_element_names.get(
-                    member_name, "",
-                ).strip() or member_name
-                bar_identifier = verification_name
-            else:
-                group_name = group_names.get(element.member_names, "")
-                verification_name = group_name or ", ".join(element.member_names)
-                bar_identifier = group_name or ", ".join(element.member_names)
+            display_member_sets = (
+                tuple((name,) for name in element.member_names)
+                if element.is_group and not self._verification_bars_grouped
+                else (element.member_names,)
+            )
             result = getattr(self._model, "verification_results", {}).get(element.key)
             if not result:
                 rate = "N/D"
@@ -7504,53 +7501,66 @@ class StructureScene(QWidget):
                     if utilization is not None
                     else "X"
                 )
-            parts = []
-            if show_bar_identifier:
-                parts.append(bar_identifier)
-            if show_name:
-                parts.append(verification_name)
-            if show_utilization:
-                parts.append(rate)
-            visible_members = [
-                member_name for member_name in element.member_names
-                if member_name in batch_indices
-            ]
-            if not visible_members or not parts:
-                continue
 
-            if len(element.member_names) == 1:
-                point = batch.label_positions[batch_indices[visible_members[0]]]
-            else:
-                midpoints: list[np.ndarray] = []
-                lengths: list[float] = []
-                label_offsets: list[float] = []
-                for member_name in element.member_names:
-                    member = self._model.bars.get(member_name)
-                    if member is None:
-                        continue
-                    start = self._model.nodes.get(member.start_node)
-                    end = self._model.nodes.get(member.end_node)
-                    if start is None or end is None:
-                        continue
-                    start_point = np.asarray((start.x, start.y, start.z), dtype=float)
-                    end_point = np.asarray((end.x, end.y, end.z), dtype=float)
-                    length = float(np.linalg.norm(end_point - start_point))
-                    if length <= 0.0:
-                        continue
-                    midpoints.append((start_point + end_point) / 2.0)
-                    lengths.append(length)
-                    if member_name in batch_indices:
-                        midpoint = midpoints[-1]
-                        label_point = batch.label_positions[batch_indices[member_name]]
-                        label_offsets.append(float(label_point[2] - midpoint[2]))
-                if not midpoints:
+            for display_members in display_member_sets:
+                if len(display_members) == 1:
+                    member_name = display_members[0]
+                    verification_name = self._model.verification_element_names.get(
+                        member_name, "",
+                    ).strip() or member_name
+                    bar_identifier = verification_name
+                else:
+                    group_name = group_names.get(display_members, "")
+                    verification_name = group_name or ", ".join(display_members)
+                    bar_identifier = group_name or ", ".join(display_members)
+
+                parts = []
+                if show_bar_identifier:
+                    parts.append(bar_identifier)
+                if show_name:
+                    parts.append(verification_name)
+                if show_utilization:
+                    parts.append(rate)
+                visible_members = [
+                    member_name for member_name in display_members
+                    if member_name in batch_indices
+                ]
+                if not visible_members or not parts:
                     continue
-                point = np.average(np.asarray(midpoints), axis=0, weights=lengths)
-                if label_offsets:
-                    point[2] += float(np.mean(label_offsets))
 
-            positions.append(point)
-            labels.append(" · ".join(parts))
+                if len(display_members) == 1:
+                    point = batch.label_positions[batch_indices[visible_members[0]]]
+                else:
+                    midpoints: list[np.ndarray] = []
+                    lengths: list[float] = []
+                    label_offsets: list[float] = []
+                    for member_name in display_members:
+                        member = self._model.bars.get(member_name)
+                        if member is None:
+                            continue
+                        start = self._model.nodes.get(member.start_node)
+                        end = self._model.nodes.get(member.end_node)
+                        if start is None or end is None:
+                            continue
+                        start_point = np.asarray((start.x, start.y, start.z), dtype=float)
+                        end_point = np.asarray((end.x, end.y, end.z), dtype=float)
+                        length = float(np.linalg.norm(end_point - start_point))
+                        if length <= 0.0:
+                            continue
+                        midpoints.append((start_point + end_point) / 2.0)
+                        lengths.append(length)
+                        if member_name in batch_indices:
+                            midpoint = midpoints[-1]
+                            label_point = batch.label_positions[batch_indices[member_name]]
+                            label_offsets.append(float(label_point[2] - midpoint[2]))
+                    if not midpoints:
+                        continue
+                    point = np.average(np.asarray(midpoints), axis=0, weights=lengths)
+                    if label_offsets:
+                        point[2] += float(np.mean(label_offsets))
+
+                positions.append(point)
+                labels.append(" · ".join(parts))
         array = np.asarray(positions, dtype=float).reshape((-1, 3))
         return array, tuple(labels)
 
@@ -7614,7 +7624,11 @@ class StructureScene(QWidget):
                 self._verification_group_edge_actor = None
             base_actor.SetVisibility(show_edges)
 
-        if not (self._verification_palette_visible or self._detailing_session_active) or not self._model.verification_element_groups:
+        if (
+            not (self._verification_palette_visible or self._detailing_session_active)
+            or not self._verification_bars_grouped
+            or not self._model.verification_element_groups
+        ):
             restore_base_edges()
             return
 
@@ -8130,6 +8144,30 @@ class StructureScene(QWidget):
         self._utilization_thermometer_visible = bool(visible)
         if self._member_batch is not None:
             self.update_member_colors(self._member_batch.names)
+
+    def set_verification_bars_grouped(self, grouped: bool) -> None:
+        grouped = bool(grouped)
+        if grouped == self._verification_bars_grouped:
+            return
+        self._verification_bars_grouped = grouped
+        if not self._verification_palette_visible:
+            return
+        # Grouped verification suppresses the shared section cuts between
+        # adjoining members. Restore the original per-member edges when the
+        # user switches back to the segmented model view.
+        self._refresh_verification_group_edges()
+        if grouped:
+            restore_solid = self._verification_restore_solid_visibility
+            self._verification_restore_solid_visibility = None
+            if restore_solid is not None and restore_solid != self._solid_members_visible:
+                self._apply_solid_members_visibility(restore_solid)
+                return
+        else:
+            self._verification_restore_solid_visibility = self._solid_members_visible
+            if not self._solid_members_visible:
+                self._apply_solid_members_visibility(True)
+                return
+        self.refresh_verification_identifiers()
 
     def update_member_colors(self, member_names: Iterable[str]) -> None:
         """Apply a color edit to all affected batch cells in one render."""

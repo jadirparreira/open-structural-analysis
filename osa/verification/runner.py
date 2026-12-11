@@ -250,6 +250,13 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
                     utilization=0.0,
                     detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
                 )
+            if element.is_group:
+                formed["individual_results"] = {
+                    name: verify_model(model, (name,), formed_method=formed_method)["results"].get(
+                        f"bar:{name}", {}
+                    )
+                    for name in element.member_names
+                }
             results[element.key] = formed
             continue
         (verify_tension, verify_compression, verify_flexion_y, verify_flexion_z,
@@ -329,6 +336,13 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
             "flexotracao": flexotension,
             "flexocompressao": flexocompression,
         }
+        if element.is_group:
+            summary["individual_results"] = {
+                name: verify_model(model, (name,), formed_method=formed_method)["results"].get(
+                    f"bar:{name}", {}
+                )
+                for name in element.member_names
+            }
         results[element.key] = summary
 
     approved = sum(

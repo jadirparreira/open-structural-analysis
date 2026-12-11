@@ -14,6 +14,7 @@ from PySide6.QtCore import (
     QPointF,
     QSize,
     Qt,
+    QSignalBlocker,
     QTimer,
     QVariantAnimation,
     Signal,
@@ -270,6 +271,9 @@ class VerificationCalculator(QWidget):
     def __init__(self, model, parent=None):
         super().__init__(parent)
         self.model = model
+        self._identity_group_members: tuple[str, ...] = ()
+        self._identity_selected_name: str | None = None
+        self._identity_user_selected = False
         self.setObjectName("verificationCalculator")
         self.setAccessibleName("Calculadora de verificações")
         self.setAutoFillBackground(True)
@@ -408,6 +412,7 @@ class VerificationCalculator(QWidget):
         content_layout.setContentsMargins(0, 0, 2, 0)
         content_layout.setSpacing(14)
         self.section_properties = CalculatorSectionProperties(self.content_frame, model=self.model)
+        self.section_properties.identity_changed.connect(self._identity_member_changed)
         self.section_properties.section_changed.connect(self._section_selected)
         self.section_properties.profile_changed.connect(self._profile_selected)
         content_layout.addWidget(self.section_properties)
@@ -714,6 +719,40 @@ class VerificationCalculator(QWidget):
         item = self.member_list.currentItem()
         return tuple(item.data(Qt.ItemDataRole.UserRole + 1)) if item else ()
 
+    def _identity_member_changed(self, name: str) -> None:
+        group_members = self._selected_members()
+        if len(group_members) <= 1 or name not in group_members:
+            return
+        self._identity_selected_name = name
+        self._identity_user_selected = True
+        self._configure_member_details((name,), group_members)
+
+    def _member_utilization(self, name: str, group_members: tuple[str, ...]) -> float | None:
+        direct = self.model.verification_results.get(f"bar:{name}")
+        result = direct
+        if result is None and len(group_members) > 1:
+            group_result = self.model.verification_results.get(f"group:{'|'.join(group_members)}", {})
+            result = (group_result.get("individual_results") or {}).get(name)
+        value = display_utilization(result)
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return None
+        return value if isfinite(value) else None
+
+    def _configure_member_details(
+        self, member_names: tuple[str, ...], group_members: tuple[str, ...],
+    ) -> None:
+        names = tuple(name for name in member_names if name in self.model.bars)
+        member = self.model.bars.get(names[0]) if names else None
+        self.profile_preview.set_member(member)
+        self.section_properties.configure_for(member)
+        memory = self.verifications.configure_for(names, group_members=group_members)
+        self.member_lengths.configure_for(names, memory)
+        self.complementary_parameters.configure_for(names, group_member_names=group_members)
+        self.material_properties.configure_for(names)
+        self.design_demands.configure_for(names)
+
     def _section_selected(self, family: str) -> None:
         names = self._selected_members()
         window = self.window()
@@ -798,14 +837,43 @@ class VerificationCalculator(QWidget):
 
     def _selection_changed(self, item, _previous=None) -> None:
         names = item.data(Qt.ItemDataRole.UserRole + 1) if item else ()
-        member = self.model.bars.get(names[0]) if names else None
-        self.profile_preview.set_member(member)
-        self.section_properties.configure_for(member)
-        memory = self.verifications.configure_for(names)
-        self.member_lengths.configure_for(names, memory)
-        self.complementary_parameters.configure_for(names)
-        self.material_properties.configure_for(names)
-        self.design_demands.configure_for(names)
+        names = tuple(names)
+        if len(names) > 1:
+            if names != self._identity_group_members:
+                self._identity_group_members = names
+                self._identity_user_selected = False
+            member_utilizations = {
+                name: self._member_utilization(name, names) for name in names
+            }
+            available = {
+                name: value for name, value in member_utilizations.items()
+                if value is not None and isfinite(value)
+            }
+            highest = max(available.values(), default=None)
+            critical_names = {
+                name for name, value in available.items()
+                if highest is not None and value == highest
+            }
+            if self._identity_user_selected and self._identity_selected_name in names:
+                preferred_name = self._identity_selected_name
+            elif critical_names:
+                preferred_name = next(name for name in names if name in critical_names)
+            elif self._identity_selected_name in names:
+                preferred_name = self._identity_selected_name
+            else:
+                preferred_name = names[0]
+            selected_name = self.section_properties.configure_identity(
+                names, preferred_name, critical_names,
+            )
+            self._identity_selected_name = selected_name
+            self._configure_member_details((selected_name,) if selected_name else names, names)
+            return
+
+        self._identity_group_members = ()
+        self._identity_user_selected = False
+        selected_name = self.section_properties.configure_identity(names, names[0] if names else None)
+        self._identity_selected_name = selected_name
+        self._configure_member_details(names, ())
 
 
 

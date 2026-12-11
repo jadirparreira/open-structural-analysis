@@ -337,25 +337,33 @@ def member_section_properties(member) -> dict[str, float]:
     )
 
 
-def calculation_memory(model, member_names: tuple[str, ...]) -> dict:
+def calculation_memory(model, member_names: tuple[str, ...], *, individual: bool = False) -> dict:
     """Return element, W-section, and material inputs for the memorial."""
     members = [model.bars[name] for name in member_names if name in model.bars]
     if not members:
         return {}
     member = members[0]
     group = model.verification_group_for(member.name)
+    active_group = group if group and not individual else None
     element_name = (
-        str(group.get("name", "")).strip() if group else
+        str(group.get("name", "")).strip() if active_group else
         model.verification_element_names.get(member.name, "")
     )
     profile_type = member.section or ""
     geometry = member_section_properties(member)
-    group_members = tuple(group.get("members", ())) if group else tuple(member_names)
-    selected_result = next((
-        model.verification_results.get(element.key)
-        for element in verification_elements(model)
-        if set(element.member_names) == set(group_members)
-    ), None)
+    group_members = tuple(active_group.get("members", ())) if active_group else tuple(member_names)
+    if individual and group:
+        group_result = model.verification_results.get(f"group:{'|'.join(group['members'])}", {})
+        selected_result = (
+            model.verification_results.get(f"bar:{member.name}")
+            or (group_result.get("individual_results") or {}).get(member.name)
+        )
+    else:
+        selected_result = next((
+            model.verification_results.get(element.key)
+            for element in verification_elements(model)
+            if set(element.member_names) == set(group_members)
+        ), None)
     checks = (selected_result or {}).get("checks", {})
     from osa.verification.cold_formed_buckling import FAMILIES
 

@@ -6,7 +6,7 @@ from math import isfinite
 import numpy as np
 
 from osa.domain.member_axes import member_basis
-from osa.verification.elements import verification_elements
+from osa.verification.elements import VerificationElement, verification_elements
 from osa.verification.restraints import MemberChainRestraints, restraint_lengths
 
 
@@ -24,6 +24,13 @@ def calculator_cb(model, names):
     if getattr(model, '_analysis_results_outdated', False):
         return unavailable('A análise está desatualizada. Execute-a novamente.')
     element = next((item for item in verification_elements(model) if set(item.member_names) == set(names)), None)
+    group = None
+    if element is None and len(names) == 1 and names[0] in model.bars:
+        group = model.verification_group_for(names[0])
+        member_name = names[0]
+        custom_name = model.verification_element_names.get(member_name, "").strip()
+        display_name = f"{custom_name} ({member_name})" if custom_name else member_name
+        element = VerificationElement(f"bar:{member_name}", display_name, (member_name,))
     if element is None:
         return unavailable('Elemento de verificação não encontrado.')
     members = [model.bars[name] for name in names]
@@ -36,7 +43,19 @@ def calculator_cb(model, names):
         return unavailable('Lb foi definido manualmente sem a localização do trecho destravado.')
     if any(dict(member.calculation_property_overrides).get('Ly') is not None for member in members):
         return unavailable('Lb acompanha Ly manual, mas a localização do trecho destravado não foi definida.')
-    summary = model.verification_results.get(element.key, {})
+    summary = model.verification_results.get(element.key)
+    if summary is None and len(names) == 1:
+        if group is None:
+            group = model.verification_group_for(names[0])
+        if group is not None:
+            grouped_result = model.verification_results.get(
+                f"group:{'|'.join(group['members'])}", {},
+            )
+            summary = (grouped_result.get("individual_results") or {}).get(names[0])
+            # Older saved grouped results do not contain per-bar summaries.
+            if summary is None:
+                summary = grouped_result
+    summary = summary or {}
     checks = summary.get('checks') or {}
     candidates = [(checks.get('flexion_y') or {}, 'moment_y'), (checks.get('flexion_z') or {}, 'moment_z')]
     candidates = [(check, axis) for check, axis in candidates

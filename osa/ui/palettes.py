@@ -771,6 +771,26 @@ class VerificationTopPalette(QFrame):
             "QToolButton:pressed { background: #afb8c1; }"
         )
         layout.addWidget(self.utilization_thermometer_button)
+        self.grouped_bars_button = QToolButton(self)
+        self.grouped_bars_button.setObjectName("paletteGroupedBars")
+        self.grouped_bars_button.setFixedSize(24, 24)
+        self.grouped_bars_button.setIcon(
+            QIcon(str(Path(__file__).parents[1] / "resources" / "icons" / "group-elements-only.svg"))
+        )
+        self.grouped_bars_button.setIconSize(QSize(19, 19))
+        self.grouped_bars_button.setCheckable(True)
+        self.grouped_bars_button.setChecked(True)
+        grouped_bars_tooltip = "Ver barras agrupadas"
+        self.grouped_bars_button.setToolTip(grouped_bars_tooltip)
+        self.grouped_bars_button.setProperty("paletteTooltip", grouped_bars_tooltip)
+        self.grouped_bars_button.setAccessibleName(grouped_bars_tooltip)
+        self.grouped_bars_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.grouped_bars_button.toggled.connect(
+            self._window.scene.set_verification_bars_grouped
+        )
+        self.grouped_bars_button.installEventFilter(self)
+        self.grouped_bars_button.setStyleSheet(self.utilization_thermometer_button.styleSheet())
+        layout.addWidget(self.grouped_bars_button)
         separator = QFrame(self)
         separator.setFrameShape(QFrame.Shape.VLine)
         separator.setFrameShadow(QFrame.Shadow.Plain)
@@ -859,6 +879,7 @@ class VerificationTopPalette(QFrame):
     def set_verification_visible(self, visible: bool) -> None:
         if not visible:
             self._tooltip.dismiss()
+            self.grouped_bars_button.setChecked(True)
         self._window.scene.set_verification_palette_visible(visible)
         self.setVisible(visible)
         if visible:
@@ -874,6 +895,7 @@ class VerificationTopPalette(QFrame):
         if watched in (
             self.utilization_button,
             self.utilization_thermometer_button,
+            self.grouped_bars_button,
             self.group_button,
             self.ungroup_button,
             self.verify_button,
