@@ -86,21 +86,20 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
         self.grid.addWidget(self.panel_button, 0, 1)
         self.configure_for(())
 
-    def configure_for(self, member_names, *, group_member_names=()):
+    def configure_for(self, member_names):
         names = tuple(name for name in member_names if name in self.model.bars)
-        cb_names = tuple(name for name in group_member_names if name in self.model.bars) or names
         self._names = names
         self.panel_button.setVisible(bool(names) and all(
             self.model.bars[name].section in {"C Formado", "Z90 Formado"} for name in names
         ))
-        if cb_names and all(self.model.bars[name].section in FAMILIES for name in cb_names):
+        if names and all(self.model.bars[name].section in FAMILIES for name in names):
             unequal_angle = any(
                 self.model.bars[name].section == "L Formado"
                 and (geometry := self.model.bars[name].geometry_dict()).get("d") is not None
                 and geometry.get("bf") is not None
                 and abs(geometry["d"] - geometry["bf"])
                 > 1e-8 * max(geometry["d"], geometry["bf"])
-                for name in cb_names
+                for name in names
             )
             if unequal_angle:
                 self.fields["Cb"].setText("Não aplicável")
@@ -109,7 +108,7 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
                 self.cb_button.setToolTip("A verificação de FLT não se aplica à cantoneira de abas desiguais.")
                 return
             pairs = []
-            for name in cb_names:
+            for name in names:
                 overrides = dict(self.model.bars[name].calculation_property_overrides)
                 base = overrides.get("Cb", 1.0)
                 pairs.append((overrides.get("Cbx", base), overrides.get("Cby", base)))
@@ -129,9 +128,9 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             return
         self.labels["Cb"].setText("C<sub>b</sub>")
         self.cb_button.setToolTip("Mostrar cálculo de Cb")
-        self._cb_data = calculator_cb(self.model, cb_names)
+        self._cb_data = calculator_cb(self.model, names)
         self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))
-        self.cb_button.setEnabled(bool(cb_names))
+        self.cb_button.setEnabled(bool(names))
 
     def _edit_panel(self):
         current = [dict(self.model.bars[name].calculation_property_overrides) for name in self._names]

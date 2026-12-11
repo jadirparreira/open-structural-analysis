@@ -57,15 +57,12 @@ def calculator_cb(model, names):
                 summary = grouped_result
     summary = summary or {}
     checks = summary.get('checks') or {}
-    candidates = [(checks.get('flexion_y') or {}, 'moment_y'), (checks.get('flexion_z') or {}, 'moment_z')]
-    candidates = [(check, axis) for check, axis in candidates
-                  if check.get('status') == 'checked' and isinstance(check.get('utilization'), (int, float))
-                  and isfinite(check['utilization'])]
-    if not candidates:
-        return unavailable('Verifique o perfil para identificar a combinação e o eixo de flexão governantes.')
-    check, field = max(candidates, key=lambda item: item[0]['utilization'])
-    if field != 'moment_y':
-        return unavailable('A expressão informativa ainda não está implementada para a flexão governante em Z.')
+    check = checks.get('flexion_y') or {}
+    if (check.get('status') != 'checked'
+            or not isinstance(check.get('utilization'), (int, float))
+            or not isfinite(check['utilization'])):
+        return unavailable('Verifique o perfil para identificar a combinação governante de flexão Y.')
+    field = 'moment_y'
     combination = check.get('critical_combination')
     result = next((item for item in model.analysis_results
                    if item.model_revision == model.revision and item.load_reference == combination), None)

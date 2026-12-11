@@ -749,7 +749,7 @@ class VerificationCalculator(QWidget):
         self.section_properties.configure_for(member)
         memory = self.verifications.configure_for(names, group_members=group_members)
         self.member_lengths.configure_for(names, memory)
-        self.complementary_parameters.configure_for(names, group_member_names=group_members)
+        self.complementary_parameters.configure_for(names)
         self.material_properties.configure_for(names)
         self.design_demands.configure_for(names)
 
