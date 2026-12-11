@@ -77,7 +77,6 @@ def calculator_cb(model, names):
         topology = MemberChainRestraints(model, getattr(model, 'minimum_bar_restraint_angle_degrees', 30.0))
         _, basis, origin, _ = topology._element_chain(element)
         chain, stations, _, _, _ = topology._connected_collinear_chain(element, basis, origin)
-        direction = np.asarray(basis[0], dtype=float)
         curve = []
         coverage = []
         for bar in chain:
@@ -86,9 +85,13 @@ def calculator_cb(model, names):
             if right <= interval[0] or left >= interval[1]:
                 continue
             bar_basis = member_basis(model.nodes[bar.start_node], model.nodes[bar.end_node], bar.rotation)
-            if (bar_basis is None or float(np.asarray(bar_basis[0]) @ direction) < 0.999999
-                    or float(np.asarray(bar_basis[1]) @ np.asarray(basis[1])) < 0.999999
-                    or float(np.asarray(bar_basis[2]) @ np.asarray(basis[2])) < 0.999999):
+            bar_length = float(np.linalg.norm(
+                topology._point(model.nodes[bar.end_node]) - topology._point(model.nodes[bar.start_node])
+            ))
+            # Reuse the restraint chain's rounding-aware axis tolerance, while
+            # keeping axis senses consistent so local moment signs stay valid.
+            if (bar_basis is None or not topology._basis_compatible(
+                    bar_basis, basis, bar_length, preserve_sense=True)):
                 return unavailable('O trecho contém barras com sentidos locais incompatíveis.')
             samples = result.member_results.get(bar.name, {}).get('samples', ())
             values = sorted((float(s['x']), float(s[field])) for s in samples if 'x' in s and field in s)
@@ -97,7 +100,7 @@ def calculator_cb(model, names):
                 return unavailable('O diagrama de momentos não cobre o trecho destravado.')
             if not all(isfinite(x) and isfinite(y) for x, y in values):
                 return unavailable('O diagrama de momentos contém valores inválidos.')
-            curve.extend((start + x, y) for x, y in values)
+            curve.extend((start + x * (end - start) / bar_length, y) for x, y in values)
             coverage.append((left, right))
         if not curve or not coverage:
             return unavailable('Não há resultados de momento para o trecho destravado.')

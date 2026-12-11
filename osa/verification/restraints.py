@@ -99,20 +99,22 @@ class MemberChainRestraints:
     def _node_position(node, origin: np.ndarray, axis: np.ndarray) -> float:
         return float((MemberChainRestraints._point(node) - origin) @ axis)
 
-    def _basis_compatible(self, basis, reference, length: float) -> bool:
+    def _basis_compatible(
+        self, basis, reference, length: float, *, preserve_sense: bool = False,
+    ) -> bool:
         """Allow only the direction uncertainty caused by rounded node positions."""
         tolerance = max(_GEOMETRY_TOL, self.model.node_rounding_tolerance)
         reference_length = getattr(self, "_reference_length", length)
         if min(length, reference_length) <= 2 * tolerance:
-            return all(abs(float(np.asarray(a) @ np.asarray(b))) >= 1 - _GEOMETRY_TOL
-                       for a, b in zip(basis, reference))
-        sine_bound = 2 * tolerance / length + 2 * tolerance / reference_length
-        if sine_bound >= 1.0:
-            return all(abs(float(np.asarray(a) @ np.asarray(b))) >= 1 - _GEOMETRY_TOL
-                       for a, b in zip(basis, reference))
-        minimum_dot = min(1 - _GEOMETRY_TOL, sqrt(max(0.0, 1 - sine_bound**2)))
-        return all(abs(float(np.asarray(a) @ np.asarray(b))) >= minimum_dot
-                   for a, b in zip(basis, reference))
+            minimum_dot = 1 - _GEOMETRY_TOL
+        else:
+            sine_bound = 2 * tolerance / length + 2 * tolerance / reference_length
+            if sine_bound >= 1.0:
+                minimum_dot = 1 - _GEOMETRY_TOL
+            else:
+                minimum_dot = min(1 - _GEOMETRY_TOL, sqrt(max(0.0, 1 - sine_bound**2)))
+        dots = (float(np.asarray(a) @ np.asarray(b)) for a, b in zip(basis, reference))
+        return all((dot if preserve_sense else abs(dot)) >= minimum_dot for dot in dots)
 
     def _line_tolerance(self, delta) -> float:
         return max(self.model.node_rounding_tolerance, _GEOMETRY_TOL * max(1.0, np.linalg.norm(delta)))
