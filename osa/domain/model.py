@@ -36,6 +36,9 @@ SCENE_VISIBILITY_DEFAULTS = {
     "node_labels_visible": True,
     "member_labels_visible": True,
     "plate_labels_visible": True,
+    "verification_utilization_visible": False,
+    "utilization_thermometer_visible": False,
+    "verification_bars_grouped": False,
     "local_axes_visible": True,
     "semirigid_links_visible": True,
     "member_releases_visible": True,
@@ -1968,13 +1971,21 @@ class StructuralModel:
         if len(names) > 1:
             group = self.verification_group_for(names[0])
             if group is not None and tuple(group["members"]) == names:
+                if group.get("name", "") == value:
+                    return
                 group["name"] = value
-                self._touch()
+                # Verification labels are presentation metadata. Persist them
+                # without invalidating structural analysis or verification results.
+                self.view_revision += 1
                 return
+        changed = False
         for name in names:
-            if name in self.bars:
+            if name in self.bars and self.verification_element_names.get(name, "") != value:
                 self.verification_element_names[name] = value
-        self._touch()
+                changed = True
+        if changed:
+            # Member labels are presentation metadata, not structural inputs.
+            self.view_revision += 1
 
     join_members = join_bars
 

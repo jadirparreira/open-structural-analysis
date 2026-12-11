@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QStyle, QStyleOptionButton
 
 from osa.memorial_data import calculation_memory
 from osa.services import calculate_rigid_bar_stiffness
+from osa.verification.cold_formed_buckling import FAMILIES as COLD_FORMED_FAMILIES
 from osa.verification.elements import verification_elements
 from osa.verification.utilization_colors import display_utilization
 
@@ -404,7 +405,7 @@ class PropertyPanel(QFrame):
         self.verify_bar_container = QWidget()
         verify_bar_layout = QVBoxLayout(self.verify_bar_container)
         verify_bar_layout.setContentsMargins(0, 7, 0, 0)
-        verify_bar_layout.setSpacing(0)
+        verify_bar_layout.setSpacing(6)
         self.verify_bar_button = QPushButton("Verificar barra")
         self.verify_bar_button.setObjectName("verifyBarButton")
         self.verify_bar_button.setAccessibleName("Verificar barra isoladamente")
@@ -416,6 +417,17 @@ class PropertyPanel(QFrame):
         )
         self.verify_bar_button.clicked.connect(window.verify_selected_bar)
         verify_bar_layout.addWidget(self.verify_bar_button)
+        self.view_verification_button = QPushButton("Ver verificação")
+        self.view_verification_button.setObjectName("viewVerificationButton")
+        self.view_verification_button.setAccessibleName("Ver verificação na calculadora")
+        self.view_verification_button.setStyleSheet(
+            "QPushButton { background: #0969da; color: #ffffff; border: 0; "
+            "border-radius: 6px; padding: 8px 12px; font-weight: 600; }"
+            "QPushButton:hover { background: #0550ae; }"
+            "QPushButton:disabled { background: #d0d7de; color: #57606a; }"
+        )
+        self.view_verification_button.clicked.connect(self._open_verification_calculator)
+        verify_bar_layout.addWidget(self.view_verification_button)
         self.layout.addWidget(self.verify_bar_container)
         self.verify_bar_container.hide()
         self.fields: list[QDoubleSpinBox | QComboBox] = []
@@ -498,6 +510,11 @@ class PropertyPanel(QFrame):
     def _selected_names(self, kind: str) -> list[str]:
         return [name for selected_kind, name in self._selection if selected_kind == kind]
 
+    def _open_verification_calculator(self) -> None:
+        names = tuple(dict.fromkeys(self._selected_names("bar")))
+        if names:
+            self.window.open_verification_calculator(names)
+
     def _verification_name_changed(self) -> None:
         if self._selected is None:
             return
@@ -544,7 +561,7 @@ class PropertyPanel(QFrame):
             "W Laminado", "HP Laminado", "I Laminado", "U Laminado",
             "L Laminado", "T Laminado", "Barra Retangular", "Barra Quadrada",
             "Barra Circular",
-        }
+        } | COLD_FORMED_FAMILIES
 
     def _verification_result_for(self, names: tuple[str, ...] | list[str]):
         selected_names = set(names)
@@ -562,9 +579,12 @@ class PropertyPanel(QFrame):
                 return result
             group = self.window.model.verification_group_for(names[0])
             if group is not None:
-                return self.window.model.verification_results.get(
+                group_result = self.window.model.verification_results.get(
                     f"group:{'|'.join(group['members'])}"
                 )
+                if group_result is not None:
+                    individual_result = (group_result.get("individual_results") or {}).get(names[0])
+                    return individual_result if individual_result is not None else group_result
         return None
 
     def _inspected_kind_changed(self, _index: int) -> None:
@@ -847,7 +867,6 @@ class PropertyPanel(QFrame):
         detailing_mode = section == "Detalhamento"
         show_verify_bar = verification_mode and kind == "bar" and bool(names)
         show_verification_actions = not verification_model_panel
-        self.verify_bar_container.setVisible(show_verify_bar and show_verification_actions)
         analysis_is_current = bool(self.window.model.analysis_results) and all(
             result.model_revision == self.window.model.revision
             for result in self.window.model.analysis_results
@@ -856,6 +875,14 @@ class PropertyPanel(QFrame):
             set(element.member_names) == set(names)
             for element in verification_elements(self.window.model)
         ) or len(names) == 1
+        show_view_verification = (
+            verification_mode and kind == "bar" and bool(names)
+            and self._has_verification_routine(names) and verification_target_exists
+        )
+        self.view_verification_button.setVisible(show_view_verification)
+        show_verify_bar_button = show_verify_bar and show_verification_actions
+        self.verify_bar_button.setVisible(show_verify_bar_button)
+        self.verify_bar_container.setVisible(show_verify_bar_button or show_view_verification)
         self.verify_bar_button.setEnabled(
             verification_mode and kind == "bar" and bool(names)
             and self._has_verification_routine(names)
@@ -3011,6 +3038,7 @@ class PropertyPanel(QFrame):
             self.reposition()
 
     def _clear_form(self) -> None:
+        self.view_verification_button.hide()
         if self._plate_section_settings_button is not None:
             self.window.close_plate_section_panel(self._plate_section_settings_button)
             self._plate_section_settings_button = None

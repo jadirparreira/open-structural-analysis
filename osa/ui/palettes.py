@@ -753,6 +753,9 @@ class VerificationTopPalette(QFrame):
         self.utilization_thermometer_button.setIcon(thermometer_icon)
         self.utilization_thermometer_button.setIconSize(QSize(19, 19))
         self.utilization_thermometer_button.setCheckable(True)
+        self.utilization_thermometer_button.setChecked(
+            self._window.scene._utilization_thermometer_visible
+        )
         utilization_thermometer_tooltip = "Termômetro de utilização"
         self.utilization_thermometer_button.setToolTip(utilization_thermometer_tooltip)
         self.utilization_thermometer_button.setProperty(
@@ -779,8 +782,8 @@ class VerificationTopPalette(QFrame):
         )
         self.grouped_bars_button.setIconSize(QSize(19, 19))
         self.grouped_bars_button.setCheckable(True)
-        self.grouped_bars_button.setChecked(True)
-        grouped_bars_tooltip = "Ver barras agrupadas"
+        self.grouped_bars_button.setChecked(self._window.scene._verification_bars_grouped)
+        grouped_bars_tooltip = "Barras agrupadas"
         self.grouped_bars_button.setToolTip(grouped_bars_tooltip)
         self.grouped_bars_button.setProperty("paletteTooltip", grouped_bars_tooltip)
         self.grouped_bars_button.setAccessibleName(grouped_bars_tooltip)
@@ -858,7 +861,7 @@ class VerificationTopPalette(QFrame):
         button.setIcon(QIcon(str(Path(__file__).parents[1] / "resources" / "icons" / icon_name)))
         button.setIconSize(QSize(19, 19))
         button.setCheckable(True)
-        button.setChecked(False)
+        button.setChecked(self._window.scene._verification_identifier_modes[kind])
         tooltip = label
         button.setToolTip(tooltip)
         button.setProperty("paletteTooltip", tooltip)
@@ -879,11 +882,22 @@ class VerificationTopPalette(QFrame):
     def set_verification_visible(self, visible: bool) -> None:
         if not visible:
             self._tooltip.dismiss()
-            self.grouped_bars_button.setChecked(True)
         self._window.scene.set_verification_palette_visible(visible)
         self.setVisible(visible)
         if visible:
             self.reposition()
+
+    def sync_model_view_state(self) -> None:
+        """Sync checkable controls after a model's saved view state is loaded."""
+        controls = (
+            (self.utilization_button, self._window.scene._verification_identifier_modes["utilization"]),
+            (self.utilization_thermometer_button, self._window.scene._utilization_thermometer_visible),
+            (self.grouped_bars_button, self._window.scene._verification_bars_grouped),
+        )
+        for button, checked in controls:
+            previous = button.blockSignals(True)
+            button.setChecked(bool(checked))
+            button.blockSignals(previous)
 
     def reposition(self) -> None:
         self.adjustSize()

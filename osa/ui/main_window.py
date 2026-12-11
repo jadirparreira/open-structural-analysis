@@ -1013,6 +1013,11 @@ class MainWindow(QMainWindow):
     def set_verification_memorial_mode(self, active: bool) -> None:
         self.set_verification_mode("memorial" if active else "model")
 
+    def open_verification_calculator(self, member_names) -> None:
+        """Open the calculator at the requested member or verification group."""
+        self.set_verification_mode("calculator")
+        self.verification_calculator.select_member_or_group(member_names)
+
     def set_verification_mode(self, mode: str) -> None:
         """Keep the verification shell available around each workspace."""
         if mode not in {"model", "calculator", "memorial"}:
@@ -8166,6 +8171,7 @@ class MainWindow(QMainWindow):
         self.axes_panel.discard()
         self.model.clear()
         self.scene.apply_model_view_state(self.model.scene_visibility)
+        self.verification_top_palette.sync_model_view_state()
         for option, visible in self.model.scene_visibility.items():
             self.top_icon_palette.set_view_option(option, visible)
         self.scene.set_scene_selection_mode(None)
@@ -8399,6 +8405,7 @@ class MainWindow(QMainWindow):
                 loaded_model.view_revision = self.model.view_revision + 1
                 self.model.__dict__.update(loaded_model.__dict__)
             self.scene.apply_model_view_state(self.model.scene_visibility)
+            self.verification_top_palette.sync_model_view_state()
             for option, visible in self.model.scene_visibility.items():
                 self.top_icon_palette.set_view_option(option, visible)
             self._restore_detailing_state()

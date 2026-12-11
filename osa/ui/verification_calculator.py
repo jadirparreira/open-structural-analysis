@@ -719,6 +719,35 @@ class VerificationCalculator(QWidget):
         item = self.member_list.currentItem()
         return tuple(item.data(Qt.ItemDataRole.UserRole + 1)) if item else ()
 
+    def select_member_or_group(self, member_names) -> bool:
+        """Select a calculator group, or a member identity inside its group."""
+        names = tuple(dict.fromkeys(name for name in member_names if name in self.model.bars))
+        if not names:
+            return False
+        if self.search_input.text():
+            self.search_input.clear()
+        self.refresh()
+
+        selected = set(names)
+        exact_item = None
+        containing_item = None
+        for index in range(self.member_list.count()):
+            item = self.member_list.item(index)
+            item_members = tuple(item.data(Qt.ItemDataRole.UserRole + 1) or ())
+            if set(item_members) == selected:
+                exact_item = item
+                break
+            if len(selected) == 1 and selected.issubset(item_members):
+                containing_item = item
+        item = exact_item or containing_item
+        if item is None:
+            return False
+        self.member_list.setCurrentItem(item)
+        item_members = tuple(item.data(Qt.ItemDataRole.UserRole + 1) or ())
+        if len(selected) == 1 and len(item_members) > 1:
+            self._identity_member_changed(names[0])
+        return True
+
     def _identity_member_changed(self, name: str) -> None:
         group_members = self._selected_members()
         if len(group_members) <= 1 or name not in group_members:
