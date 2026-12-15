@@ -82,15 +82,15 @@ def test_lipped_formed_members_expose_and_save_distortional_restraints():
     panel._formed_inputs["Lm"].editingFinished.emit()
     panel._formed_inputs["kphi"].setValue(12.0)
     panel._formed_inputs["kphi"].editingFinished.emit()
-    panel._inputs["Cbx"].setValue(1.5)
-    panel._inputs["Cbx"].editingFinished.emit()
-    panel._inputs["Cmy"].setValue(1.2)
-    panel._inputs["Cmy"].editingFinished.emit()
+    panel._inputs["Cby"].setValue(1.5)
+    panel._inputs["Cby"].editingFinished.emit()
+    panel._inputs["Cmz"].setValue(1.2)
+    panel._inputs["Cmz"].editingFinished.emit()
 
     assert dict(model.bars["B1"].calculation_property_overrides)["Lm"] == 0.4
     assert dict(model.bars["B1"].calculation_property_overrides)["kphi"] == 12.0
-    assert dict(model.bars["B1"].calculation_property_overrides)["Cbx"] == 1.5
-    assert dict(model.bars["B1"].calculation_property_overrides)["Cmy"] == 1.2
+    assert dict(model.bars["B1"].calculation_property_overrides)["Cby"] == 1.5
+    assert dict(model.bars["B1"].calculation_property_overrides)["Cmz"] == 1.2
     panel.close()
     window.close()
     del app

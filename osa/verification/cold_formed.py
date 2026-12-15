@@ -1,11 +1,13 @@
 """NBR 14762:2010, direct strength checks for the built-in formed profiles."""
 
+from itertools import pairwise
 from math import inf, isfinite, pi, sqrt
 
 import numpy as np
 from scipy.linalg import eigh
 from scipy.sparse.linalg import ArpackNoConvergence
 
+from osa.domain.member_axes import member_basis
 from osa.verification.calculation_properties import calculation_property
 from osa.verification.cold_formed_buckling import LIPPED, critical_loads, section
 from osa.verification.cold_formed_effective import (
@@ -24,15 +26,15 @@ from osa.verification.cold_formed_resistance import (
     web_shear_resistance,
 )
 from osa.verification.cold_formed_tension import tension_resistance
-from osa.verification.restraints import restraint_lengths
+from osa.verification.restraints import MemberChainRestraints, restraint_lengths
 
 CHECKS = (
     ("axial_tension", "Tração axial", "9.6", "Nt_Rd_kn"),
     ("axial_compression", "Compressão axial", "C.3", "Nc_Rd_kn"),
     ("flexion_y", "Flexão em y", "C.4", "Mrd_kn_cm"),
     ("flexion_z", "Flexão em z", "C.4", "Mrd_z_kn_cm"),
-    ("shear_y", "Força cortante em y", "9.8.3", "Vrd_y_kn"),
-    ("shear_z", "Força cortante em z", "9.8.3", "Vrd_z_kn"),
+    ("shear_y", "Cortante em y", "9.8.3", "Vrd_y_kn"),
+    ("shear_z", "Cortante em z", "9.8.3", "Vrd_z_kn"),
     ("flexao_obliqua", "Flexão oblíqua", "9.9", None),
     ("flexotracao", "Flexotração", "9.9", None),
     ("flexocompressao", "Flexocompressão", "9.9", None),
@@ -40,6 +42,7 @@ CHECKS = (
     ("width_thickness", "Relação largura/espessura", "9.1.2", None),
     ("slenderness", "Limitação do índice de esbeltez", "9.6.3 / 9.7.4", None),
 )
+SUPPLEMENTAL_CHECKS = frozenset({"width_thickness", "slenderness"})
 METHODS = {"MLE": "Largura efetiva", "MSE": "Seção efetiva", "MRD": "Resistência direta"}
 RULES = {key: (label, clause, resistance) for key, label, clause, resistance in CHECKS}
 
@@ -63,11 +66,165 @@ def _euler(e, inertia, length):
     return pi**2 * e * inertia / length**2 if length else inf
 
 
+def _formed_cb_from_diagram(model, element, result, restraints, cap, axis):
+    """Calculate NBR 14762 Cb over the governing unbraced interval.
+
+    The verification currently uses one governing Lb per element. Match its
+    interval and section-axis moment diagram; when the interval cannot be
+    located or covered, use the normative conservative value 1.0.
+    """
+    mode = restraints.modes["Lb"]
+    if mode.get("manual_override") or mode.get("inherited_override"):
+        return 1.0
+    interval = mode.get("governing_interval_m")
+    if not interval or cap._cb_formula_kind(axis) is None:
+        return 1.0
+    lo, hi = (float(value) for value in interval)
+    if not isfinite(lo) or not isfinite(hi) or hi <= lo:
+        return 1.0
+
+    try:
+        topology = MemberChainRestraints(
+            model,
+            getattr(model, "minimum_bar_restraint_angle_degrees", 30.0),
+        )
+        _target_bars, basis, origin, _ = topology._element_chain(element)
+        chain, stations, chain_length, _target_interval, _component = (
+            topology._connected_collinear_chain(element, basis, origin)
+        )
+        interval_tolerance = 1e-6
+        for position in (lo, hi):
+            if min(abs(position), abs(position - chain_length)) > interval_tolerance:
+                continue
+            terminal_position = 0.0 if abs(position) <= interval_tolerance else chain_length
+            terminal_nodes = [
+                name for name, station in stations.items()
+                if abs(station - terminal_position) <= interval_tolerance
+            ]
+            for node_name in terminal_nodes:
+                node = model.nodes[node_name]
+                if any(node.supports):
+                    continue
+                attached_bars = [
+                    bar for bar in model.bars.values()
+                    if node_name in (bar.start_node, bar.end_node)
+                ]
+                rigid_bars = getattr(model, "rigid_bars", {})
+                rigid_bars = rigid_bars.values() if isinstance(rigid_bars, dict) else rigid_bars
+                has_rigid_connection = any(
+                    node_name in (bar.start_node, bar.end_node) for bar in rigid_bars
+                )
+                if len(attached_bars) == 1 and not has_rigid_connection:
+                    # NBR 14762:2010, 9.8.2.2: a cantilever with a free,
+                    # laterally unrestrained end uses Cb = 1.0.
+                    return 1.0
+        curve = []
+        coverage = []
+        for bar in chain:
+            start = stations[bar.start_node]
+            end = stations[bar.end_node]
+            left, right = sorted((start, end))
+            if right <= lo or left >= hi:
+                continue
+            bar_basis = member_basis(
+                model.nodes[bar.start_node], model.nodes[bar.end_node], bar.rotation,
+            )
+            bar_length = float(np.linalg.norm(
+                topology._point(model.nodes[bar.end_node])
+                - topology._point(model.nodes[bar.start_node])
+            ))
+            if bar_basis is None or not topology._basis_compatible(
+                bar_basis, basis, bar_length, preserve_sense=True,
+            ):
+                return 1.0
+            samples = result.member_results.get(bar.name, {}).get("samples", ())
+            values = sorted(
+                (
+                    (float(sample["x"]), sample)
+                    for sample in samples
+                    if sample.get("x") is not None
+                ),
+                key=lambda item: item[0],
+            )
+            if (
+                len(values) < 2
+                or values[0][0] > 1e-6
+                or values[-1][0] < bar_length - 1e-6
+            ):
+                return 1.0
+            for position, sample in values:
+                raw_y = float(sample.get("moment_y", 0.0))
+                raw_z = float(sample.get("moment_z", 0.0))
+                if not isfinite(position) or not isfinite(raw_y) or not isfinite(raw_z):
+                    return 1.0
+                moment_y = raw_y * (
+                    1 if cap.family in {"L Formado", "Cartola Formado"} else -1
+                )
+                moment_z = -raw_z
+                component = float((cap.axis_transform.T @ np.array([moment_y, moment_z]))[axis])
+                station = start + position * (end - start) / bar_length
+                curve.append((station, abs(component)))
+            coverage.append((left, right))
+
+        if not curve or not coverage:
+            return 1.0
+        coverage.sort()
+        covered_to = lo
+        for left, right in coverage:
+            if right <= lo or left >= hi:
+                continue
+            if left > covered_to + 1e-6:
+                return 1.0
+            covered_to = max(covered_to, right)
+        if covered_to < hi - 1e-6:
+            return 1.0
+
+        # Adjacent members share a station. Keep the largest absolute value at
+        # a duplicate station so that a discontinuity is treated safely.
+        by_station = {}
+        for station, moment in curve:
+            by_station[station] = max(moment, by_station.get(station, 0.0))
+        diagram = sorted(by_station.items())
+        if diagram[0][0] > lo + 1e-6 or diagram[-1][0] < hi - 1e-6:
+            return 1.0
+
+        def interpolate(position):
+            for (x0, m0), (x1, m1) in pairwise(diagram):
+                if x0 - 1e-9 <= position <= x1 + 1e-9:
+                    if x1 <= x0 + 1e-12:
+                        return max(m0, m1)
+                    ratio = min(1.0, max(0.0, (position - x0) / (x1 - x0)))
+                    return m0 + (m1 - m0) * ratio
+            return None
+
+        samples_in_interval = [
+            moment for station, moment in diagram if lo < station < hi
+        ]
+        boundary_moments = (interpolate(lo), interpolate(hi))
+        if any(moment is None for moment in boundary_moments):
+            return 1.0
+        maximum = max((*samples_in_interval, *boundary_moments))
+        if maximum <= 1e-12:
+            return 1.0
+        quarter_moments = tuple(
+            interpolate(lo + (hi - lo) * fraction)
+            for fraction in (0.25, 0.5, 0.75)
+        )
+        if any(moment is None or not isfinite(moment) for moment in quarter_moments):
+            return 1.0
+        ma, mb, mc = quarter_moments
+        factor = 12.5 * maximum / (2.5 * maximum + 3.0 * ma + 4.0 * mb + 3.0 * mc)
+        # NBR 14762:2010, 9.8.2.2 bounds the calculated factor to 3.0.
+        return min(3.0, max(1.0, factor)) if isfinite(factor) else 1.0
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, ArithmeticError, np.linalg.LinAlgError):
+        return 1.0
+
+
 class Capacities:
     def __init__(
         self, family, dims, mirrored, material, lengths, cb=1.0, spacing=0.0, net_area=None, panel=None, *,
         method="MRD", distortional_length_mm=None, rotational_spring_n=0.0,
-        cbx=None, cby=None, cmx=1.0, cmy=1.0,
+        cb_y=None, cb_z=None, cm_y=1.0, cm_z=1.0,
     ):
         if method not in METHODS:
             raise ValueError("Método de verificação inválido.")
@@ -106,11 +263,13 @@ class Capacities:
         self.shear_modulus = g
         self.poisson = nu
         self.cb = cb
-        self.cbs = (cb if cbx is None else cbx, cb if cby is None else cby)
-        self.cms = (cmx, cmy)
-        if any(not isfinite(value) or value < 1.0 for value in self.cbs):
+        self.cb_y = cb if cb_y is None else cb_y
+        self.cb_z = cb if cb_z is None else cb_z
+        if any(not isfinite(value) or value < 1.0 for value in (self.cb_y, self.cb_z)):
             raise ValueError("Os fatores Cb devem ser finitos e maiores ou iguais a 1,0.")
-        if any(not isfinite(value) or value <= 0 for value in self.cms):
+        self.cm_y = cm_y
+        self.cm_z = cm_z
+        if any(not isfinite(value) or value <= 0 for value in (self.cm_y, self.cm_z)):
             raise ValueError("Os fatores Cm devem ser finitos e maiores que zero.")
         self.panel = panel
         self.panel_factor = (
@@ -411,6 +570,11 @@ class Capacities:
         dist_rd = float(my * section_factor(sqrt(my / dist)) / 1.1) if dist else None
         if dist_rd is not None and rd is not None:
             rd = min(rd, dist_rd)
+        cb_factor_name = "Cb,y" if axis == 0 else "Cb,z"
+        cb_factor_value = float(self.cb_y if axis == 0 else self.cb_z)
+        cm_factor_name = "Cm,y" if axis == 0 else "Cm,z"
+        cm_factor_value = float(self.cm_y if axis == 0 else self.cm_z)
+        cb_formula_kind = self._cb_formula_kind(axis)
         if method == "MLE":
             self.notes.extend(width_yield.get("warnings", ()))
             self.notes.extend(width_ltb.get("warnings", ()))
@@ -429,8 +593,11 @@ class Capacities:
             "fy_mpa": self.fy,
             "M_yield_kn_m": float(my),
             "M_comp_kn_m": float(mc),
-            "Cb": float(self.cbs[axis]),
-            "Cm": float(self.cms[axis]),
+            "Cb": cb_factor_value,
+            cb_factor_name: cb_factor_value,
+            "Cb_formula_kind": cb_formula_kind,
+            "Cm": cm_factor_value,
+            cm_factor_name: cm_factor_value,
             "Wg_mm3": float(my * 1e6 / self.fy),
             "chi_flt": float(_bending_global(sqrt(my / me)) if me and method == "MRD" else chi),
             "M_local_rd_kn_m": float(rd_local) if rd_local is not None else None,
@@ -446,8 +613,19 @@ class Capacities:
     def panel_applies(self, axis, sign):
         return axis == 0 and self.panel_factor is not None and self.panel.flange * sign < 0
 
+    def _cb_formula_kind(self, axis):
+        """Identify whether Cb enters the implemented elastic critical moment."""
+        if self.family.startswith("Z"):
+            return "half_minor" if axis == 0 else None
+        if self.family == "L Formado" and abs(self.geometry["d"] - self.geometry["bf"]) > (
+            1e-8 * max(self.geometry["d"], self.geometry["bf"])
+        ):
+            return None
+        symmetry_axis = int(self.family == "Cartola Formado")
+        return "direct" if axis == symmetry_axis else None
+
     def _critical_moment(self, axis, sign):
-        cb = self.cbs[axis]
+        cb = self.cb_y if axis == 0 else self.cb_z
         if self.family == "L Formado" and abs(self.geometry["d"] - self.geometry["bf"]) > 1e-8 * max(
             self.geometry["d"], self.geometry["bf"]
         ):
@@ -471,7 +649,8 @@ class Capacities:
         ) + abs(offset)
         cs = 1 if sign * offset > 0 else -1
         root = sqrt(j * j + self.r0**2 * self.nt_ltb / ns)
-        return self.r0**2 * self.nt_ltb / (root - cs * j) / self.cms[axis] / 1e6
+        cm = self.cm_y if axis == 0 else self.cm_z
+        return self.r0**2 * self.nt_ltb / (root - cs * j) / cm / 1e6
 
     def width_check(self, n, my):
         ratios = []
@@ -710,7 +889,8 @@ def verify_formed(element, model, method="MRD"):
         material = model.materials.get(m.material, ())
         if len(material) < 6:
             raise ValueError("Material sem propriedades de resistência.")
-        lengths = restraint_lengths(model, element, results, {}).lengths_m
+        restraints = restraint_lengths(model, element, results, {})
+        lengths = restraints.lengths_m
         geometry = m.geometry_dict()
         radius = calculation_property(model, element, "ri_formed", None)
         if radius is not None:
@@ -728,7 +908,10 @@ def verify_formed(element, model, method="MRD"):
         )
         distortional_length_mm = calculation_property(model, element, "Lm", None)
         rotational_spring_n = calculation_property(model, element, "kphi", 0.0) * 1000.0
-        cb = calculation_property(model, element, "Cb", 1.0)
+        cb_override = calculation_property(model, element, "Cb", None)
+        cb_y_override = calculation_property(model, element, "Cby", None)
+        cb_z_override = calculation_property(model, element, "Cbz", None)
+        cb = cb_override if cb_override is not None else 1.0
         cap = Capacities(
             m.section,
             dims,
@@ -742,12 +925,30 @@ def verify_formed(element, model, method="MRD"):
             method=method,
             distortional_length_mm=(1000.0 * distortional_length_mm) if distortional_length_mm else None,
             rotational_spring_n=rotational_spring_n,
-            cbx=calculation_property(model, element, "Cbx", cb),
-            cby=calculation_property(model, element, "Cby", cb),
-            cmx=calculation_property(model, element, "Cmx", 1.0),
-            cmy=calculation_property(model, element, "Cmy", 1.0),
+            cb_y=cb_y_override if cb_y_override is not None else cb,
+            cb_z=cb_z_override if cb_z_override is not None else cb,
+            cm_y=calculation_property(model, element, "Cmy", 1.0),
+            cm_z=calculation_property(model, element, "Cmz", 1.0),
         )
         for result in results:
+            cap.cb_y = (
+                cb_y_override
+                if cb_y_override is not None
+                else cb_override
+                if cb_override is not None
+                else _formed_cb_from_diagram(model, element, result, restraints, cap, 0)
+            )
+            cap.cb_z = (
+                cb_z_override
+                if cb_z_override is not None
+                else cb_override
+                if cb_override is not None
+                else _formed_cb_from_diagram(model, element, result, restraints, cap, 1)
+            )
+            # The elastic critical moments are cached by axis/sign. Refresh
+            # them because automatic Cb can differ between load combinations.
+            cap._moments.clear()
+            cap._flexion.clear()
             for name in element.member_names:
                 for sample in result.member_results[name]["samples"]:
                     # Translate the solver diagram convention to compression-positive
@@ -768,14 +969,17 @@ def verify_formed(element, model, method="MRD"):
                             }
     except (ValueError, ArithmeticError, KeyError, np.linalg.LinAlgError, ArpackNoConvergence) as error:
         return {"status": "not_checked", "detail": str(error), "checks": {}, "standard": "NBR 14762:2010"}
-    governing = max(checks.values(), key=lambda item: item.get("utilization") or 0.0)
-    rejected = [item for item in checks.values() if check_priority(item)[0] == 3]
-    pending = [item for item in checks.values() if item["status"] == "not_checked"]
+    governing_checks = [
+        item for key, item in checks.items() if key not in SUPPLEMENTAL_CHECKS
+    ]
+    governing = max(governing_checks, key=lambda item: item.get("utilization") or 0.0)
+    rejected = [item for item in governing_checks if check_priority(item)[0] == 3]
+    pending = [item for item in governing_checks if item["status"] == "not_checked"]
     summary = dict(max(rejected, key=check_priority) if rejected else governing)
     if pending and not rejected:
         details = tuple(dict.fromkeys(item["detail"] for item in pending if item["detail"]))
         summary.update(status="not_checked", detail=" ".join(details))
-    elif checks and all(item["status"] == "not_applicable" for item in checks.values()):
+    elif governing_checks and all(item["status"] == "not_applicable" for item in governing_checks):
         summary.update(
             status="checked",
             utilization=0.0,

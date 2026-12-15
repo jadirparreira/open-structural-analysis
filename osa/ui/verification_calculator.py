@@ -139,6 +139,24 @@ class ProfileSectionPreview(QWidget):
             if mirrored:
                 offset_y = -offset_y
             return (offset_y, coordinate - centroid_z)
+        from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
+
+        if family in FORMED_FAMILIES:
+            from osa.verification.cold_formed_buckling import section as formed_section
+
+            geometry = member.geometry_dict()
+            radius_override = dict(member.calculation_property_overrides).get("ri_formed")
+            if radius_override is not None:
+                geometry["ri"] = float(radius_override)
+            properties = formed_section(
+                family,
+                tuple(sorted((key, float(value)) for key, value in geometry.items())),
+                mirrored,
+            )
+            # The equal-leg formed angle is analyzed in principal axes. Convert
+            # its shear-center coordinates back to the section's displayed Y/Z.
+            shear_center = properties.principal_transform @ properties.shear_center
+            return (float(shear_center[0]), float(shear_center[1]))
         # A Z section is point-symmetric, so its shear center coincides with
         # its centroid even though it has no mirror axis.
         if family in {"Z Formado", "Z90 Formado"}:

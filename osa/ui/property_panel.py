@@ -8,6 +8,7 @@ from osa.memorial_data import calculation_memory
 from osa.services import calculate_rigid_bar_stiffness
 from osa.verification.cold_formed_buckling import FAMILIES as COLD_FORMED_FAMILIES
 from osa.verification.elements import verification_elements
+from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 from osa.verification.utilization_colors import display_utilization
 
 from .calculation_memorial_dialog import CalculationMemorialDialog
@@ -557,11 +558,11 @@ class PropertyPanel(QFrame):
         if not members or any(member is None for member in members):
             return False
         sections = {member.section for member in members}
-        return len(sections) == 1 and sections.pop() in {
+        return len(sections) == 1 and sections.pop() in ({
             "W Laminado", "HP Laminado", "I Laminado", "U Laminado",
             "L Laminado", "T Laminado", "Barra Retangular", "Barra Quadrada",
             "Barra Circular",
-        } | COLD_FORMED_FAMILIES
+        } | COLD_FORMED_FAMILIES | TUBULAR_FAMILIES)
 
     def _verification_result_for(self, names: tuple[str, ...] | list[str]):
         selected_names = set(names)

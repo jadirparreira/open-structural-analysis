@@ -1,4 +1,4 @@
-"""Collapsible rolled-section checks backed by existing memorial calculations."""
+"""Collapsible steel-member checks backed by existing memorial calculations."""
 
 from collections import OrderedDict
 from concurrent.futures import Future
@@ -34,6 +34,12 @@ from osa.memorial_data import calculation_memory
 from osa.verification.cold_formed import CHECKS as FORMED_CHECKS, METHODS, RULES as FORMED_RULES
 from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
 from osa.verification.elements import verification_elements
+from osa.verification.tubular_profiles import (
+    CIRCULAR_RULES as CIRCULAR_TUBULAR_RULES,
+    FAMILIES as TUBULAR_FAMILIES,
+    RECTANGULAR_FAMILIES as RECTANGULAR_TUBULAR_FAMILIES,
+    RULES as TUBULAR_RULES,
+)
 
 from .calculation_memorial_dialog import CalculationMemorialDialog
 from .calculator_selectors import CalculatorSelector
@@ -260,7 +266,7 @@ class _CheckAccordion(QFrame):
         self.arrow = QLabel("›")
         self.arrow.setFixedWidth(12)
         top.addWidget(self.arrow)
-        label = QLabel(title)
+        label = self.title_label = QLabel(title)
         label.setObjectName("calculatorCheckTitle")
         label.setWordWrap(False)
         top.addWidget(label)
@@ -320,10 +326,11 @@ class _CheckAccordion(QFrame):
             "flexion_y": ("Mrd_kn_cm", "My_Rd_kn_cm", "MRd_kn_cm"),
             "flexion_z": ("Mrd_z_kn_cm", "Mz_Rd_kn_cm", "MRd_kn_cm"),
             "shear_y": ("Vrd_y_kn", "Vrd_kn"), "shear_z": ("Vrd_z_kn", "Vrd_kn"),
+            "torsion": ("T_Rd_kn_cm",),
         }
         if self.key not in resistance_keys:
             return "Sd / Rd" if self.key != "slenderness" else "Limites de esbeltez"
-        moment = self.key.startswith("flexion_")
+        moment = self.key.startswith("flexion_") or self.key == "torsion"
         demand = result.get("applied_kn_cm" if moment else "applied_kn")
         resistance = next((parameters[key] for key in resistance_keys[self.key] if key in parameters), None)
         scale = 100.0 if moment else 1.0
@@ -406,13 +413,14 @@ class CalculatorVerifications(QFrame):
         "W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado",
         "Barra Circular", "Barra Quadrada", "Barra Retangular",
     }) | FORMED_FAMILIES
+    _FAMILIES = _FAMILIES | TUBULAR_FAMILIES
     _CHECKS: ClassVar[tuple] = (
         ("axial_tension", "Tração axial", "5.2"),
         ("axial_compression", "Compressão axial", "5.3"),
         ("flexion_y", "Flexão em y", "5.4.2"),
         ("flexion_z", "Flexão em z", "5.4.2"),
-        ("shear_y", "Força cortante em y", "5.4.3"),
-        ("shear_z", "Força cortante em z", "5.4.3"),
+        ("shear_y", "Cortante em y", "5.4.3"),
+        ("shear_z", "Cortante em z", "5.4.3"),
         ("flexao_obliqua", "Flexão oblíqua", "5.5.1"),
         ("flexotracao", "Flexotração", "5.5.1"),
         ("flexocompressao", "Flexocompressão", "5.5.1"),
@@ -423,6 +431,11 @@ class CalculatorVerifications(QFrame):
         (key, label, clause) for key, label, clause, _ in FORMED_CHECKS
         if key in {"moment_shear", "width_thickness"}
     )
+    _TUBULAR_EXTRA_CHECKS: ClassVar[tuple] = (
+        ("torsion", "Torção", "NBR 8800:2024 · 5.5.2.1"),
+        ("torsion_interaction", "Interação com torção", "NBR 8800:2024 · 5.5.2.2"),
+    )
+    _ALL_CHECKS: ClassVar[tuple] = _CHECKS + _EXTRA_CHECKS + _TUBULAR_EXTRA_CHECKS
 
     def __init__(self, model, parent=None):
         super().__init__(parent)
@@ -478,7 +491,7 @@ class CalculatorVerifications(QFrame):
         heading.addWidget(self.verify_button)
         layout.addLayout(heading)
         self.accordions = {}
-        for key, name, reference in self._CHECKS + self._EXTRA_CHECKS:
+        for key, name, reference in self._ALL_CHECKS:
             accordion = _CheckAccordion(key, name, reference, self)
             self.accordions[key] = accordion
             layout.addWidget(accordion)
@@ -510,13 +523,14 @@ class CalculatorVerifications(QFrame):
         summary = self._result_for_names(self._names, group_members)
         result_token = id(summary)
         summary = summary or {}
+        analysis_outdated = bool(getattr(self.model, "_analysis_results_outdated", False))
         current = bool(self.model.analysis_results) and (
-            getattr(self.model, "_analysis_results_outdated", False)
+            analysis_outdated
             or all(result.model_revision == self.model.revision for result in self.model.analysis_results)
         )
         token = (
             self._names, self.model.revision, self.model.calculation_properties_revision,
-            self.model.verification_group_revision, result_token,
+            self.model.verification_group_revision, analysis_outdated, result_token,
             tuple(group_members),
             tuple(id(result) for result in self.model.analysis_results),
         )
@@ -528,13 +542,18 @@ class CalculatorVerifications(QFrame):
         self._token = token
         members = [self.model.bars[name] for name in self._names]
         formed = bool(members) and all(member.section in FORMED_FAMILIES for member in members)
+        tubular = bool(members) and all(member.section in TUBULAR_FAMILIES for member in members)
+        rectangular_tubular = tubular and all(
+            member.section in RECTANGULAR_TUBULAR_FAMILIES for member in members
+        )
+        circular_tubular = tubular and all(member.section == "Tubular Circular" for member in members)
+        show_slenderness = rectangular_tubular or circular_tubular
+        hide_slenderness = not show_slenderness
         self.method_selector.setVisible(formed)
         if formed:
             with QSignalBlocker(self.method_selector):
                 selected = summary.get("method", "MRD")
                 self.method_selector.setCurrentIndex(max(0, self.method_selector.findData(selected)))
-        if formed and getattr(self.model, "_analysis_results_outdated", False):
-            current = False
         supported = bool(members) and all(member.section in self._FAMILIES for member in members)
         self.verify_button.setEnabled(supported and current)
         try:
@@ -546,16 +565,43 @@ class CalculatorVerifications(QFrame):
             memory = {"profile_type": members[0].section if members else ""}
         if not current:
             memory = {**memory, "verification_summary": {}}
-            for key, _title, _reference in self._CHECKS + self._EXTRA_CHECKS:
-                if formed or key != "slenderness":
-                    memory[key] = {}
+            for key, _title, _reference in self._ALL_CHECKS:
+                memory[key] = {}
             summary = {}
         checks = summary.get("checks") or {}
         prewarm_priority = {}
         original_clauses = {key: clause for key, _, clause in self._CHECKS}
         for key, accordion in self.accordions.items():
-            accordion.setVisible(supported and (formed or key in original_clauses))
-            accordion.clause.setText(FORMED_RULES[key][1] if formed else original_clauses.get(key, ""))
+            visible = supported and (formed or key in original_clauses)
+            if key in {"torsion", "torsion_interaction"}:
+                visible = supported and tubular
+            if key == "moment_shear":
+                visible = supported and (formed or rectangular_tubular or circular_tubular)
+            if key == "width_thickness":
+                visible = supported and (rectangular_tubular or circular_tubular)
+            if key == "slenderness" and hide_slenderness:
+                visible = False
+            if key == "width_thickness" and formed:
+                visible = False
+            accordion.setVisible(visible)
+            if key == "width_thickness" and circular_tubular:
+                accordion.title_label.setText("Relação D/t")
+            elif key == "width_thickness":
+                accordion.title_label.setText("Relação largura/espessura")
+            if key == "slenderness":
+                accordion.title_label.setText(
+                    "Índice de esbeltez recomendado" if circular_tubular
+                    else "Limitação do índice de esbeltez"
+                )
+            if formed and key in FORMED_RULES:
+                clause = FORMED_RULES[key][1]
+            elif circular_tubular and key in CIRCULAR_TUBULAR_RULES:
+                clause = CIRCULAR_TUBULAR_RULES[key][1]
+            elif tubular and key in TUBULAR_RULES:
+                clause = TUBULAR_RULES[key][1]
+            else:
+                clause = original_clauses.get(key, "")
+            accordion.clause.setText(clause)
             result = (summary.get("slenderness_summary") or checks.get(key) or {}) if key == "slenderness" else checks.get(key) or {}
             if formed and result.get("clause"):
                 accordion.clause.setText(result["clause"])

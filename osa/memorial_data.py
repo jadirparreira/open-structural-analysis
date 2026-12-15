@@ -366,6 +366,7 @@ def calculation_memory(model, member_names: tuple[str, ...], *, individual: bool
         ), None)
     checks = (selected_result or {}).get("checks", {})
     from osa.verification.cold_formed_buckling import FAMILIES
+    from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
     if profile_type in FAMILIES:
         return {
@@ -373,6 +374,38 @@ def calculation_memory(model, member_names: tuple[str, ...], *, individual: bool
             "verification_summary": selected_result or {},
             "geometric_parameters": {key+"_cm": value*100 for key,value in
                                       (selected_result or {}).get("lengths_m", {}).items()},
+            **checks,
+        }
+    if profile_type in TUBULAR_FAMILIES:
+        section_data = (selected_result or {}).get("section_parameters") or {}
+        lengths_m = (selected_result or {}).get("lengths_m") or {}
+        material_values = model.materials.get(member.material, ())
+        material_data = {}
+        if len(material_values) >= 6:
+            material_data = {
+                "type": model.material_types.get(member.material, ""),
+                "E_kn_m2": material_values[0], "G_kn_m2": material_values[1],
+                "poisson": material_values[2], "unit_weight_kn_m3": material_values[3],
+                "fy_kn_m2": material_values[4], "fu_kn_m2": material_values[5],
+            }
+        return {
+            "profile_type": profile_type, "element_name": element_name,
+            "members": group_members, "section": member.profile or "",
+            "material": member.material or "",
+            "verification_summary": selected_result or {},
+            "scope_warnings": (selected_result or {}).get("scope_warnings", ()),
+            "geometric_parameters": {
+                "D_mm": section_data.get("D_mm"),
+                "b_mm": section_data.get("b_mm"), "h_mm": section_data.get("h_mm"),
+                "t_mm": section_data.get("t_mm"),
+                "Ag_cm2": section_data.get("Ag_cm2"),
+                "Iy_cm4": section_data.get("Iy_cm4"), "Iz_cm4": section_data.get("Iz_cm4"),
+                "Wy_cm3": section_data.get("Wy_cm3"), "Wz_cm3": section_data.get("Wz_cm3"),
+                "ry_cm": section_data.get("ry_cm"), "rz_cm": section_data.get("rz_cm"),
+                "J_cm4": section_data.get("J_cm4"),
+                **{f"{key}_cm": float(value) * 100.0 for key, value in lengths_m.items()},
+            },
+            "material_parameters": material_data,
             **checks,
         }
     compression_parameters = (checks.get("axial_compression") or {}).get("parameters") or {}

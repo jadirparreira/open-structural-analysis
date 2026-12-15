@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from threading import RLock
 
@@ -19,6 +20,9 @@ EQUATION_SVG_PROPERTY = int(QTextFormat.Property.UserProperty) + 1
 def equation_svg(latex: str, color: str = "#57606a", font_size: float = 13.0) -> bytes | None:
     """Render MathText to cached SVG bytes without rasterizing the equation."""
     try:
+        # Matplotlib logs benign font fallbacks such as ``\perp`` at INFO.
+        # Keep actual font problems visible while avoiding terminal noise.
+        logging.getLogger("matplotlib.mathtext").setLevel(logging.WARNING)
         from io import BytesIO
 
         from matplotlib.font_manager import FontProperties

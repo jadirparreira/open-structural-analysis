@@ -71,8 +71,8 @@ def test_monossymmetric_profiles_apply_axis_specific_cb_and_cm_factors():
         dict.fromkeys(("Ly", "Lz", "Lt", "Lb"), 1.8),
     )
     baseline = Capacities(*args, method="MLE")
-    with_cb = Capacities(*args, method="MLE", cbx=2.0)
-    with_cm = Capacities(*args, method="MLE", cmy=2.0)
+    with_cb = Capacities(*args, method="MLE", cb_y=2.0)
+    with_cm = Capacities(*args, method="MLE", cm_z=2.0)
     assert with_cb.moment(0, 1)[2] == pytest.approx(2 * baseline.moment(0, 1)[2])
     assert with_cm.moment(1, 1)[2] == pytest.approx(baseline.moment(1, 1)[2] / 2)
 
@@ -177,8 +177,8 @@ def test_runner_uses_net_section_outside_connection_and_ignores_legacy_override(
     model.update_bar_calculation_property("B1", "CtAn", 10.0)
     model.update_bar_calculation_property("B1", "Lm", 0.1)
     model.update_bar_calculation_property("B1", "kphi", 12.0)
-    model.update_bar_calculation_property("B1", "Cbx", 1.4)
-    model.update_bar_calculation_property("B1", "Cmy", 1.2)
+    model.update_bar_calculation_property("B1", "Cby", 1.4)
+    model.update_bar_calculation_property("B1", "Cmz", 1.2)
     result = verify_model(model, formed_method="MSE")["results"]["bar:B1"]
     assert result["status"] == "checked"
     assert result["checks"]["axial_compression"]["parameters"]["method"] == "MSE"

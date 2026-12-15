@@ -33,6 +33,7 @@ from .drawing_reference import dump_reference, load_reference
 FORMAT_V1 = "open-structural-analysis/v1"
 FORMAT_V2 = "open-structural-analysis/v2"
 ANALYSIS_AXES = "osa-z-up-v1"
+FORMED_FACTOR_AXES = "reference-y-z-v1"
 
 
 def _coordinate_cell(coordinates: tuple[float, ...], width: float) -> tuple[int, ...]:
@@ -90,6 +91,7 @@ class ProjectSerializer:
         data = {
             "format": FORMAT_V2,
             "analysis_axes": ANALYSIS_AXES,
+            "formed_factor_axes": FORMED_FACTOR_AXES,
             "nodes": [asdict(node) for node in model.nodes.values()],
             "node_display_names": model.node_display_names,
             "plate_display_names": model.plate_display_names,
@@ -278,6 +280,21 @@ class ProjectSerializer:
                 rotation_percent = candidate._member_rotation_flexibility_percent(
                     tuple(0 if int(value) >= 100 else int(value) for value in raw_rotation_percent)
                 )
+            raw_calculation_overrides = dict(item.get("calculation_property_overrides", ()))
+            if data.get("formed_factor_axes") != FORMED_FACTOR_AXES:
+                # Older projects named the formed-profile values by section axes.
+                legacy_names = {
+                    "Cbx": "Cby", "Cby": "Cbz",
+                    "Cmx": "Cmy", "Cmy": "Cmz",
+                }
+                legacy_values = {
+                    legacy_name: raw_calculation_overrides.pop(legacy_name, None)
+                    for legacy_name in legacy_names
+                }
+                for legacy_name, axis_name in legacy_names.items():
+                    value = legacy_values[legacy_name]
+                    if value is not None:
+                        raw_calculation_overrides[axis_name] = value
             member = Bar(
                 item["name"], item["start_node"], item["end_node"],
                 item.get("material", "Indefinido"),
@@ -301,7 +318,7 @@ class ProjectSerializer:
                 rotation_flexibility_percent=rotation_percent,
                 calculation_property_overrides=tuple(
                     (str(key), candidate._calculation_property_value(str(key), float(value)))
-                    for key, value in item.get("calculation_property_overrides", ())
+                    for key, value in raw_calculation_overrides.items()
                 ),
             )
             previous = candidate.bars.get(member.name)

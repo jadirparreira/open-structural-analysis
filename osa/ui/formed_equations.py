@@ -261,10 +261,52 @@ def _compression(p, resistance):
     )
 
 
-def _flexion(p, axis, resistance):
+def _flexion(p, axis, resistance, profile_type=None):
     unit = r"kN\,m"
+    cb_key = f"Cb,{axis}"
+    cb_value = p.get(cb_key, p.get("Cb"))
+    formula_kind = p.get("Cb_formula_kind")
+    if "Cb_formula_kind" not in p:
+        if profile_type and profile_type.startswith("Z") and axis == "y":
+            formula_kind = "half_minor"
+        elif profile_type == "Cartola Formado" and axis == "z":
+            formula_kind = "direct"
+        elif profile_type in {"U Formado", "C Formado", "L Formado"} and axis == "y":
+            formula_kind = "direct"
+    if cb_value is not None:
+        cb_symbol = rf"C_{{b,{axis}}}"
+        yield (
+            f"Fator de modificação da FLT no eixo {axis.upper()}",
+            rf"{cb_symbol} = {_num(cb_value)}",
+            f"Cb,{axis} = {cb_value:.4g}",
+        )
+        if formula_kind == "half_minor" and p.get("Me_kn_m") is not None:
+            yield _step(
+                "Momento crítico com Cb",
+                r"M_e",
+                r"\dfrac{1}{2}C_{b,y}r_0\sqrt{N_{e,minor}N_t}\,/\,10^6",
+                p["Me_kn_m"],
+                unit,
+            )
+        elif formula_kind == "direct" and p.get("Me_kn_m") is not None:
+            yield _step(
+                "Momento crítico com Cb",
+                r"M_e",
+                rf"{cb_symbol}r_0\sqrt{{N_\perp N_t}}\,/\,10^6",
+                p["Me_kn_m"],
+                unit,
+            )
+        elif formula_kind is None:
+            yield (
+                "Aplicação do fator Cb",
+                rf"\text{{{cb_symbol} não é aplicado nesta equação de }}M_e",
+                f"{cb_key} não é aplicado ao cálculo de Me neste eixo.",
+            )
+        else:
+            yield from _input("Momento crítico de flambagem lateral com torção", r"M_e", p.get("Me_kn_m"), unit)
+    else:
+        yield from _input("Momento crítico de flambagem lateral com torção", r"M_e", p.get("Me_kn_m"), unit)
     for label, symbol, key in (
-        ("Momento crítico de flambagem lateral com torção", r"M_e", "Me_kn_m"),
         ("Momento crítico local", r"M_\ell", "M_local_kn_m"),
         ("Momento crítico distorcional", r"M_{dist}", "M_dist_kn_m"),
     ):
@@ -503,7 +545,7 @@ def _max_interactions(candidates, utilization):
         )
 
 
-def equations_for(key, item, resistance_key):
+def equations_for(key, item, resistance_key, profile_type=None):
     """Yield caption, MathText expression, and a text fallback for each row."""
     p = item.get("parameters") or {}
     moment = key.startswith("flexion_")
@@ -518,7 +560,7 @@ def equations_for(key, item, resistance_key):
     elif key == "axial_compression":
         yield from _compression(p, resistance)
     elif moment:
-        yield from _flexion(p, key[-1], resistance)
+        yield from _flexion(p, key[-1], resistance, profile_type)
     elif key.startswith("shear_"):
         yield from _shear(p, key[-1], resistance)
     if utilization is None or not isfinite(utilization):

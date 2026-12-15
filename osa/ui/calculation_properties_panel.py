@@ -23,17 +23,16 @@ class CalculationPropertiesPanel(QFrame):
             "No cálculo automático atual do OSA, Lb acompanha Ly."
         ),
         "Ct": (
-            "Coeficiente de redução da área líquida efetiva: Ae = Ct · An. "
-            "A NBR 8800:2024 determina Ct conforme a ligação e a transferência dos esforços "
-            "(5.2.3 e 5.2.5)."
+            "Coeficiente de redução da área líquida efetiva à tração. "
+            "O valor depende da norma aplicável e da configuração da ligação."
         ),
         "ri_formed": "Raio interno de dobra usado na verificação. Vazio adota a espessura da chapa.",
         "Lm": "Distância entre contenções que restringem o modo distorcional. Vazio deixa o comprimento crítico sem limitação.",
         "kphi": "Rigidez rotacional distribuída da contenção distorcional, em kN·cm/cm. A formulação analítica usa esse valor; os modos diretos por faixas finitas não incluem a mola.",
-        "Cbx": "Fator Cb aplicado ao momento no eixo x da seção. Vazio adota 1,0.",
-        "Cby": "Fator Cb aplicado ao momento no eixo y da seção. Vazio adota 1,0.",
-        "Cmx": "Fator Cm para flambagem lateral com torção no eixo x, conforme a posição do centro de torção e o gradiente de momento.",
-        "Cmy": "Fator Cm para flambagem lateral com torção no eixo y, conforme a posição do centro de torção e o gradiente de momento.",
+        "Cby": "Fator Cb,y associado à flexão no eixo de referência Y (momento M_y). Vazio adota 1,0.",
+        "Cbz": "Fator Cb,z associado à flexão no eixo de referência Z (momento M_z). Vazio adota 1,0.",
+        "Cmy": "Fator Cm associado à flexão no eixo de referência Y para a verificação de flambagem lateral com torção.",
+        "Cmz": "Fator Cm associado à flexão no eixo de referência Z para a verificação de flambagem lateral com torção.",
         "a_web": "Distância entre enrijecedores transversais de alma que atendem ao item 9.5 da NBR 14762.",
         "An0": "Área líquida fora da ligação. Vazio usa a área bruta (seção sem furos).",
         "Cb": (
@@ -57,10 +56,10 @@ class CalculationPropertiesPanel(QFrame):
         ("An0", "A<sub>n0</sub>", "mm²", 2, .01, 1e7),
         ("Lm", "L<sub>m</sub>", "m", 3, 0., 100_000.),
         ("kphi", "k<sub>φ</sub>", "kN·cm/cm", 3, 0., 1e12),
-        ("Cbx", "C<sub>b,x</sub>", "", 3, 1., 1e12),
         ("Cby", "C<sub>b,y</sub>", "", 3, 1., 1e12),
-        ("Cmx", "C<sub>m,x</sub>", "", 3, .001, 1e12),
+        ("Cbz", "C<sub>b,z</sub>", "", 3, 1., 1e12),
         ("Cmy", "C<sub>m,y</sub>", "", 3, .001, 1e12),
+        ("Cmz", "C<sub>m,z</sub>", "", 3, .001, 1e12),
     )
     _CB_SECTIONS: ClassVar[frozenset[str]] = frozenset({
         "I Laminado", "W Laminado", "HP Laminado", "U Laminado",
@@ -197,10 +196,8 @@ class CalculationPropertiesPanel(QFrame):
             values = [item.get(name) for item in overrides]
             present = [value for value in values if value is not None]
             display_values = values
-            if name in {"Cbx", "Cby"}:
-                display_values = [
-                    item.get(name, item.get("Cb", 1.0)) for item in overrides
-                ]
+            if name in {"Cby", "Cbz"}:
+                display_values = [item.get(name, item.get("Cb", 1.0)) for item in overrides]
             spin = self._input(name)
             reset = self._reset_buttons[name]
             self._labels[name].setToolTip(self._TOOLTIPS[name])
@@ -213,17 +210,20 @@ class CalculationPropertiesPanel(QFrame):
             ) and (
                 name != "Lt" or sections <= self._LT_SECTIONS
             )
-            if name in {"a_web", "An0", "ri_formed", "Lm", "kphi", "Ct"}:
-                visible = formed if name != "Ct" else not formed
+            if name in {"a_web", "An0", "ri_formed", "Lm", "kphi"}:
+                visible = formed
                 if name in {"Lm", "kphi"}:
                     visible = bool(sections) and sections <= LIPPED
                 spin.parentWidget().parentWidget().setVisible(visible)
                 applicable = visible
-            elif name in {"Cbx", "Cby"}:
+            elif name == "Ct":
+                spin.parentWidget().parentWidget().setVisible(True)
+                applicable = True
+            elif name in {"Cby", "Cbz"}:
                 visible = formed and not has_unequal_angle
                 spin.parentWidget().parentWidget().setVisible(visible)
                 applicable = visible
-            elif name in {"Cmx", "Cmy"}:
+            elif name in {"Cmy", "Cmz"}:
                 visible = (
                     bool(sections)
                     and sections <= {"U Formado", "C Formado", "L Formado", "Cartola Formado"}
@@ -255,7 +255,7 @@ class CalculationPropertiesPanel(QFrame):
     def _initial_value(self, name: str) -> float:
         if name in self._formed_inputs:
             return self._formed_inputs[name].minimum()
-        if name in {"Ct", "Cb", "Cbx", "Cby", "Cmx", "Cmy"}:
+        if name in {"Ct", "Cb", "Cby", "Cbz", "Cmy", "Cmz"}:
             return 1.0
         if name in self._automatic_lengths_m:
             return max(0.001, self._automatic_lengths_m[name])

@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 
@@ -6,6 +7,24 @@ from osa.ui.calculation_memorial_dialog import CalculationMemorialDialog
 from osa.ui.formed_equations import equations_for
 from osa.ui.math_equations import equation_svg
 from osa.verification.cold_formed import CHECKS, Capacities, sample_checks
+
+
+def test_matplotlib_mathtext_font_fallback_does_not_emit_info_logs(caplog):
+    logger = logging.getLogger("matplotlib.mathtext")
+    previous_level = logger.level
+    logger.setLevel(logging.INFO)
+    try:
+        with caplog.at_level(logging.INFO):
+            svg = equation_svg(r"T_{\perp,\mathrm{fallback}}")
+        assert svg
+        assert not any(
+            record.name == "matplotlib.mathtext"
+            and record.levelno == logging.INFO
+            and record.getMessage().startswith("Substituting symbol")
+            for record in caplog.records
+        )
+    finally:
+        logger.setLevel(previous_level)
 
 
 @pytest.mark.parametrize("method", ["MLE", "MSE", "MRD"])

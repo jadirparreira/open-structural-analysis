@@ -151,6 +151,7 @@ class CalculationMemorialDialog(QDialog):
     ) -> str:
         from osa.verification.cold_formed import CHECKS, METHODS
         from osa.verification.cold_formed_buckling import FAMILIES
+        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES, CHECK_KEYS as TUBULAR_CHECK_KEYS
 
         equation_objects = equation_objects if equation_objects is not None else {}
         equation_latex = equation_latex if equation_latex is not None else {}
@@ -635,6 +636,63 @@ class CalculationMemorialDialog(QDialog):
             if summary.get("detail"):
                 heading += f"<p>{escape(summary['detail'])}</p>"
             return heading + "".join(rows.values())
+        if memory.get("profile_type") in TUBULAR_FAMILIES:
+            rows = {
+                key: CalculationMemorialDialog._tubular_section(memory, key, equation)
+                for key in TUBULAR_CHECK_KEYS
+                if verification_sections is None or key in memory
+            }
+            if verification_sections is not None:
+                verification_sections.update(rows)
+                return "".join(rows.values())
+            summary = memory.get("verification_summary") or {}
+            geometry = memory.get("geometric_parameters", {})
+            material = memory.get("material_parameters", {})
+            section_rows = (
+                [("Diâmetro externo (D)", formatted(geometry.get("D_mm"), "mm"))]
+                if memory.get("profile_type") == "Tubular Circular" else
+                [
+                    ("Largura externa (b)", formatted(geometry.get("b_mm"), "mm")),
+                    ("Altura externa (h)", formatted(geometry.get("h_mm"), "mm")),
+                ]
+            ) + [
+                ("Espessura (t)", formatted(geometry.get("t_mm"), "mm")),
+                ("Área bruta (Ag)", formatted(geometry.get("Ag_cm2"), "cm²")),
+                ("Iy", formatted(geometry.get("Iy_cm4"), "cm⁴")),
+                ("Iz", formatted(geometry.get("Iz_cm4"), "cm⁴")),
+                ("J", formatted(geometry.get("J_cm4"), "cm⁴")),
+                ("Wy", formatted(geometry.get("Wy_cm3"), "cm³")),
+                ("Wz", formatted(geometry.get("Wz_cm3"), "cm³")),
+                ("KyLy", formatted(geometry.get("Ly_cm"), "cm")),
+                ("KzLz", formatted(geometry.get("Lz_cm"), "cm")),
+                ("KxLx", formatted(geometry.get("Lt_cm"), "cm")),
+                ("Lb", formatted(geometry.get("Lb_cm"), "cm")),
+            ]
+            material_rows = [
+                ("Aço", material.get("type", "—")),
+                ("E", formatted(material.get("E_kn_m2"), "kN/m²")),
+                ("G", formatted(material.get("G_kn_m2"), "kN/m²")),
+                ("ν", formatted(material.get("poisson"))),
+                ("fy", formatted(material.get("fy_kn_m2"), "kN/m²")),
+                ("fu", formatted(material.get("fu_kn_m2"), "kN/m²")),
+            ]
+            notes = summary.get("notes", ())
+            scope = summary.get("scope_warnings", ())
+            heading = (
+                f"<h2>{escape(summary.get('standard', 'Norma aplicável'))}</h2>"
+                f"<p>{escape(memory.get('profile_type', ''))} · {escape(memory.get('element_name', ''))}</p>"
+            )
+            return (
+                heading
+                + '<h3>Dados da seção e comprimentos</h3><table cellspacing="0" cellpadding="0">'
+                + "".join(row(*item) for item in section_rows) + "</table>"
+                + '<h3>Propriedades do aço</h3><table cellspacing="0" cellpadding="0">'
+                + "".join(row(*item) for item in material_rows) + "</table>"
+                + ("<h3>Hipóteses e escopo</h3><ul>" + "".join(
+                    f"<li>{escape(str(note))}</li>" for note in (*notes, *scope)
+                ) + "</ul>" if notes or scope else "")
+                + "<h3>Verificações</h3>" + "".join(rows.values())
+            )
         slenderness_content = ""
         if memory.get("profile_type") in {"W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado"}:
             slenderness_status = slenderness_summary.get("status")
@@ -2598,7 +2656,9 @@ class CalculationMemorialDialog(QDialog):
                 parts.append(f"<p>{escape(note)}</p>")
         if item.get("critical_combination") and item.get("status") != "not_applicable":
             parts.append(f"<p>Combinação: {escape(item['critical_combination'])}</p>")
-        for label, latex, fallback in equations_for(key, item, resistance):
+        for label, latex, fallback in equations_for(
+            key, item, resistance, memory.get("profile_type"),
+        ):
             symbol = latex.split(" = ", 1)[0]
             parts.append(render_equations(
                 (latex,), fallback, names={symbol: label}, references={symbol: reference},
@@ -2606,11 +2666,111 @@ class CalculationMemorialDialog(QDialog):
         return "".join(parts)
 
     @staticmethod
+    def _tubular_section(memory, key, render_equation):
+        from osa.verification.tubular_profiles import CIRCULAR_RULES, RULES
+
+        rule_set = CIRCULAR_RULES if memory.get("profile_type") == "Tubular Circular" else RULES
+        title, default_clause = rule_set[key]
+        item = memory.get(key) or {}
+        p = item.get("parameters") or {}
+        clause = p.get("clause", p.get("standard", default_clause))
+        detail = item.get("detail", "")
+        parts = [f"<p><b>{escape(title)} · {escape(clause)}</b></p>"]
+        if detail:
+            parts.append(f"<p>{escape(str(detail))}</p>")
+
+        def add(label, latex, fallback):
+            parts.append(
+                f'<p style="margin:0 0 2px;color:#57606a"><strong>{escape(label)}</strong> '
+                f'({escape(clause)})</p>'
+            )
+            parts.append(
+                '<p align="center" style="margin:0 0 10px;color:#57606a;text-align:center">'
+                + render_equation((latex,), fallback, indent_continuations=False) + "</p>"
+            )
+
+        if key == "axial_tension":
+            add("Escoamento da seção bruta", r"N_{t,Rd}=\dfrac{A_g f_y}{\gamma_{a1}}",
+                f"Nt,Rd = Ag·fy/γa1 = {p.get('Nt_Rd_kn', '—')} kN")
+            if item.get("utilization") is not None:
+                add("Taxa de utilização", r"\eta_t=\dfrac{|N_{t,Sd}|}{N_{t,Rd}}",
+                    f"ηt = {item['utilization']:.4f}")
+        elif key == "axial_compression":
+            add("Esbeltez reduzida e fator χ", r"\lambda_0=\sqrt{\dfrac{A_g f_y}{N_e}},\quad \chi=\begin{cases}0,658^{\lambda_0^2},&\lambda_0\leq1,5\\0,877/\lambda_0^2,&\lambda_0>1,5\end{cases}",
+                f"λ0={p.get('lambda0', '—')}; χ={p.get('chi', '—')}")
+            if p.get("Aef_cm2") is not None:
+                add("Resistência à compressão", r"N_{c,Rd}=\dfrac{\chi A_{ef}f_y}{\gamma}",
+                    f"Nc,Rd = {p.get('Nc_Rd_kn', '—')} kN; Aef={p.get('Aef_cm2', '—')} cm²")
+        elif key in {"flexion_y", "flexion_z"}:
+            if memory.get("profile_type") == "Tubular Circular":
+                add("Esbeltez local da parede", r"\lambda=\dfrac{D}{t}",
+                    f"D/t = {p.get('D_t', '—')}")
+                add("Momento resistente", r"M_{Rd}=\dfrac{M_n}{\gamma_{a1}}",
+                    f"Mn={p.get('Mn_kn_cm', '—')} kN·cm; MRd={p.get('MRd_kn_cm', '—')} kN·cm ({p.get('branch', '—')})")
+            else:
+                add("Flambagem local e módulo efetivo", r"M_\ell=\dfrac{k_\ell\pi^2E}{12(1-\nu^2)(b_w/t)^2}W_c,\quad W_{ef}=W\;\mathrm{ou}\;W\dfrac{1-0,22/\lambda_p}{\lambda_p}",
+                    f"kℓ={p.get('k_local', '—')}; Mℓ={p.get('M_local_kn_cm', '—')} kN·cm; Wef={p.get('Wef_cm3', '—')} cm³")
+                add("Flambagem lateral com torção", r"M_e=C_b\sqrt{N_{e,\perp}GJ},\quad M_{Rd}=\min(M_{Rd,local},M_{Rd,FLT})",
+                    f"Cb={p.get('Cb', '—')}; Me={p.get('Me_kn_cm', '—')} kN·cm; χFLT={p.get('chi_flt', '—')}")
+        elif key in {"shear_y", "shear_z"}:
+            if memory.get("profile_type") == "Tubular Circular":
+                add("Resistência ao cisalhamento", r"V_{Rd}=\dfrac{0,5\tau_{cr}A_g}{\gamma_{a1}}",
+                    f"τcr={p.get('tau_cr_kn_cm2', '—')} kN/cm²; Lv={p.get('Lv_cm', '—')} cm; VRd={p.get('V_Rd_kn', '—')} kN")
+            else:
+                add("Resistência ao cisalhamento", r"V_{Rd}=2V_{Rd,alma},\quad V_{Rd,alma}=\begin{cases}0,6f_yht/\gamma,&h/t\leq1,08\sqrt{Ek_v/f_y}\\0,65t^2\sqrt{k_vf_yE}/\gamma,&1,08\sqrt{Ek_v/f_y}<h/t\leq1,4\sqrt{Ek_v/f_y}\\0,905Ek_vt^3/(h\gamma),&h/t>1,4\sqrt{Ek_v/f_y}\end{cases}",
+                    f"kv={p.get('kv', '—')}; VRd={p.get('V_Rd_kn', '—')} kN ({p.get('branch', '—')})")
+        elif key == "moment_shear":
+            if memory.get("profile_type") != "Tubular Circular":
+                add("Interação entre momento e cortante", r"\left(\dfrac{M_{Sd}}{M_{Rd}}\right)^2+\left(\dfrac{V_{Sd}}{V_{Rd}}\right)^2\leq1,0",
+                    f"ηMV={item.get('utilization', '—')}")
+        elif key in {"flexao_obliqua", "flexotracao", "flexocompressao"}:
+            if memory.get("profile_type") == "Tubular Circular":
+                interaction_case = p.get("interaction_case", "")
+                if key == "flexao_obliqua":
+                    formula = r"\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0"
+                elif interaction_case.startswith("N/NRd + 8/9"):
+                    formula = r"\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{8}{9}\left(\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\right)\leq1,0"
+                else:
+                    formula = r"\dfrac{N_{Sd}}{2N_{Rd}}+\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0"
+                add("Interação de esforços", formula, f"η={item.get('utilization', '—')}")
+            else:
+                add("Interação de esforços", r"\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0",
+                    f"η={item.get('utilization', '—')}")
+        elif key == "slenderness":
+            if memory.get("profile_type") == "Tubular Circular":
+                add("Índice de esbeltez recomendado", r"\max\left(\dfrac{K_yL_y}{r_y},\dfrac{K_zL_z}{r_z}\right)\leq200",
+                    f"λy={p.get('lambda_y', '—')}; λz={p.get('lambda_z', '—')}; recomendação=200")
+            else:
+                add("Índice de esbeltez", r"\max\left(\dfrac{K_yL_y}{r_y},\dfrac{K_zL_z}{r_z}\right)\leq200",
+                    f"λy={p.get('lambda_y', '—')}; λz={p.get('lambda_z', '—')}; limite={p.get('compression_limit', '—')}")
+        elif key == "width_thickness":
+            if memory.get("profile_type") == "Tubular Circular":
+                add("Limite D/t", r"\dfrac{D}{t}\leq0,45\dfrac{E}{f_y}",
+                    f"D/t={p.get('D_t', '—')}; limite={p.get('D_t_limit', '—')}")
+            else:
+                add("Limite largura/espessura", r"\left(\dfrac{b}{t}\right)_{max}\leq500",
+                    f"máximo b/t={p.get('b_t', '—')}; limite=500; recomendado=250")
+        elif key == "torsion":
+            add("Resistência à torção", r"T_{Sd}\leq T_{Rd}",
+                f"TRd={p.get('T_Rd_kn_cm', '—')} kN·cm ({p.get('clause', clause)})")
+        elif key == "torsion_interaction":
+            add("Interação com torção", r"\left(\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{M_{Sd}}{M_{Rd}}\right)+\left(\dfrac{V_{Sd}}{V_{Rd}}+\dfrac{T_{Sd}}{T_{Rd}}\right)^2\leq1,0",
+                f"η={item.get('utilization', '—')}")
+        return "".join(parts)
+
+    @staticmethod
     def render_verification_section(memory: dict, key: str, width: float) -> tuple[str, dict[str, bytes]]:
         """Reuse one memorial calculation block without rendering unrelated equations."""
         from osa.verification.cold_formed_buckling import FAMILIES
+        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
         if memory.get("profile_type") in FAMILIES:
+            reduced = {
+                "profile_type": memory["profile_type"],
+                "verification_summary": memory.get("verification_summary"),
+                key: memory.get(key),
+            }
+        elif memory.get("profile_type") in TUBULAR_FAMILIES:
             reduced = {
                 "profile_type": memory["profile_type"],
                 "verification_summary": memory.get("verification_summary"),
@@ -2644,8 +2804,9 @@ class CalculationMemorialDialog(QDialog):
             flags=re.DOTALL | re.IGNORECASE,
         )
         from osa.verification.cold_formed_buckling import FAMILIES
+        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
-        if memory.get("profile_type") in FAMILIES:
+        if memory.get("profile_type") in FAMILIES | TUBULAR_FAMILIES:
             check_result = memory.get(key) or {}
         else:
             verification_summary = memory.get("verification_summary") or {}

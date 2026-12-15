@@ -46,7 +46,7 @@ class _PropertiesBlock(QFrame):
         row.setSpacing(6)
         label = QLabel(symbol, item)
         label.setObjectName("propertyName")
-        label.setFixedWidth(28)
+        label.setFixedWidth(38)
         self._tooltip.track(label, description, placement="above")
         row.addWidget(label)
         box, value = SectionPanel._unit_box(unit)
@@ -72,6 +72,26 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
     def __init__(self, model, parent=None):
         super().__init__(model, "Parâmetros complementares", parent)
         self._add_field("Cb", "C<sub>b</sub>", "Fator de modificação para flambagem lateral com torção", "", 0)
+        self._add_field(
+            "Cby", "C<sub>b,y</sub>",
+            "Fator Cb associado ao eixo de referência Y.", "", 0, row_index=1,
+        )
+        self._add_field(
+            "Cbz", "C<sub>b,z</sub>",
+            "Fator Cb associado ao eixo de referência Z.", "", 1, row_index=1,
+        )
+        self._add_field(
+            "Cmy", "C<sub>m,y</sub>",
+            "Fator Cm associado ao eixo de referência Y.", "", 2, row_index=1,
+        )
+        self._add_field(
+            "Cmz", "C<sub>m,z</sub>",
+            "Fator Cm associado ao eixo de referência Z.", "", 3, row_index=1,
+        )
+        self.fields["Cby"].parentWidget().parentWidget().hide()
+        self.fields["Cbz"].parentWidget().parentWidget().hide()
+        self.fields["Cmy"].parentWidget().parentWidget().hide()
+        self.fields["Cmz"].parentWidget().parentWidget().hide()
         self.cb_button = QToolButton(self)
         self.cb_button.setText("ⓘ")
         self.cb_button.setAccessibleName("Mostrar cálculo de Cb")
@@ -84,15 +104,19 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
         self.panel_button.setToolTip("Configurar painel conectado à mesa tracionada")
         self.panel_button.clicked.connect(self._edit_panel)
         self.grid.addWidget(self.panel_button, 0, 1)
+        self.panel_button.hide()
         self.configure_for(())
 
     def configure_for(self, member_names):
         names = tuple(name for name in member_names if name in self.model.bars)
         self._names = names
-        self.panel_button.setVisible(bool(names) and all(
-            self.model.bars[name].section in {"C Formado", "Z90 Formado"} for name in names
-        ))
+        self.panel_button.hide()
         if names and all(self.model.bars[name].section in FAMILIES for name in names):
+            self.fields["Cb"].parentWidget().parentWidget().hide()
+            self.fields["Cby"].parentWidget().parentWidget().show()
+            self.fields["Cbz"].parentWidget().parentWidget().show()
+            self.fields["Cmy"].parentWidget().parentWidget().show()
+            self.fields["Cmz"].parentWidget().parentWidget().show()
             unequal_angle = any(
                 self.model.bars[name].section == "L Formado"
                 and (geometry := self.model.bars[name].geometry_dict()).get("d") is not None
@@ -102,8 +126,10 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
                 for name in names
             )
             if unequal_angle:
-                self.fields["Cb"].setText("Não aplicável")
-                self.labels["Cb"].setText("C<sub>b</sub>")
+                self.fields["Cby"].setText("Não aplicável")
+                self.fields["Cbz"].setText("Não aplicável")
+                self.fields["Cmy"].setText("Não aplicável")
+                self.fields["Cmz"].setText("Não aplicável")
                 self.cb_button.setEnabled(False)
                 self.cb_button.setToolTip("A verificação de FLT não se aplica à cantoneira de abas desiguais.")
                 return
@@ -111,21 +137,33 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             for name in names:
                 overrides = dict(self.model.bars[name].calculation_property_overrides)
                 base = overrides.get("Cb", 1.0)
-                pairs.append((overrides.get("Cbx", base), overrides.get("Cby", base)))
-            if any(pair != pairs[0] for pair in pairs[1:]):
-                value = "Variado"
-            elif abs(pairs[0][0] - pairs[0][1]) < 1e-12:
-                value = CalculatorSectionProperties._format(pairs[0][0])
-            else:
-                value = (
-                    f"x: {CalculatorSectionProperties._format(pairs[0][0])} · "
-                    f"y: {CalculatorSectionProperties._format(pairs[0][1])}"
-                )
-            self.fields["Cb"].setText(value)
-            self.labels["Cb"].setText("C<sub>b,x/y</sub>")
+                pairs.append((overrides.get("Cby", base), overrides.get("Cbz", base)))
+            reference_y_values = [pair[0] for pair in pairs]
+            reference_z_values = [pair[1] for pair in pairs]
+            self.fields["Cby"].setText(
+                "Variado" if any(value != reference_y_values[0] for value in reference_y_values[1:])
+                else CalculatorSectionProperties._format(reference_y_values[0])
+            )
+            self.fields["Cbz"].setText(
+                "Variado" if any(value != reference_z_values[0] for value in reference_z_values[1:])
+                else CalculatorSectionProperties._format(reference_z_values[0])
+            )
+            cm_y_values = [dict(self.model.bars[name].calculation_property_overrides).get("Cmy", 1.0)
+                           for name in names]
+            cm_z_values = [dict(self.model.bars[name].calculation_property_overrides).get("Cmz", 1.0)
+                           for name in names]
+            self.fields["Cmy"].setText(self._uniform(cm_y_values))
+            self.fields["Cmz"].setText(self._uniform(cm_z_values))
             self.cb_button.setEnabled(False)
             self.cb_button.setToolTip("Fatores Cb da NBR 14762. Ajuste em Propriedades de Cálculo.")
             return
+        self.fields["Cb"].parentWidget().parentWidget().show()
+        self.fields["Cby"].parentWidget().parentWidget().hide()
+        self.fields["Cbz"].parentWidget().parentWidget().hide()
+        self.fields["Cmy"].parentWidget().parentWidget().hide()
+        self.fields["Cmz"].parentWidget().parentWidget().hide()
+        for key in ("Cby", "Cbz", "Cmy", "Cmz"):
+            self.fields[key].setText("—")
         self.labels["Cb"].setText("C<sub>b</sub>")
         self.cb_button.setToolTip("Mostrar cálculo de Cb")
         self._cb_data = calculator_cb(self.model, names)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from osa.verification.cold_formed import verify_formed
 from osa.verification.cold_formed_buckling import FAMILIES
 from osa.verification.elements import VerificationElement, verification_elements
+from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES, verify_tubular
 from osa.verification.i_rolled import (
     verify_i_compression,
     verify_i_flexion_y,
@@ -231,7 +232,9 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
     elements_with_routine = [
         element for element in elements
         if all(
-            name in model.bars and model.bars[name].section in (_ROUTINES.keys() | FAMILIES)
+            name in model.bars and model.bars[name].section in (
+                _ROUTINES.keys() | FAMILIES | TUBULAR_FAMILIES
+            )
             for name in element.member_names
         )
         and len({model.bars[name].section for name in element.member_names}) == 1
@@ -258,6 +261,17 @@ def verify_model(model, member_names: tuple[str, ...] | None = None, *, formed_m
                     for name in element.member_names
                 }
             results[element.key] = formed
+            continue
+        if model.bars[element.member_names[0]].section in TUBULAR_FAMILIES:
+            tubular = verify_tubular(element, model, model.analysis_results)
+            if element.is_group:
+                tubular["individual_results"] = {
+                    name: verify_model(model, (name,), formed_method=formed_method)["results"].get(
+                        f"bar:{name}", {}
+                    )
+                    for name in element.member_names
+                }
+            results[element.key] = tubular
             continue
         (verify_tension, verify_compression, verify_flexion_y, verify_flexion_z,
          verify_shear_y, verify_shear_z, verify_oblique_bending,
