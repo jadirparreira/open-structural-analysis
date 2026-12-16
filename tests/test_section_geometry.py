@@ -1,9 +1,14 @@
+import re
+
 import numpy as np
 import pytest
 import vtk
 
 from osa.rendering.solid_member_renderer import SolidMemberRenderer
-from osa.sections.geometry import section_shape
+from osa.sections import calculate_section_properties, section_shape
+from osa.sections.contours import cartola_formed_svg_path, polygon_properties
+from osa.ui.section_panel import _section_shape_preview_path
+from osa.verification.cold_formed_buckling import section as formed_section
 
 
 @pytest.mark.parametrize(
@@ -32,6 +37,92 @@ def test_section_shape_centers_hollow_section_at_its_composite_centroid():
     assert shape is not None
     assert len(shape.loops) == 2
     assert shape.centroid == pytest.approx((0.0, 0.0), abs=1e-10)
+
+
+def test_formed_hat_contour_uses_tangent_inside_and_outside_bend_radii():
+    dimensions = {"d": 100.0, "bf": 80.0, "c": 15.0, "t": 2.0}
+    path = cartola_formed_svg_path(**dimensions)
+    radii = [float(value) for value in re.findall(r"A ([\d.]+),", path)]
+
+    assert radii == pytest.approx((2.0, 4.0, 4.0, 2.0, 4.0, 2.0, 2.0, 4.0))
+
+    shape = section_shape("Cartola Formado", dimensions, arc_steps=64)
+    assert shape is not None
+    area = polygon_properties(shape.loops[0])[0]
+    expected_area = dimensions["t"] * (
+        2.0 * (dimensions["c"] - 2.0 * dimensions["t"])
+        + 2.0 * (dimensions["d"] - 4.0 * dimensions["t"])
+        + dimensions["bf"] - 4.0 * dimensions["t"]
+        + 3.0 * np.pi * dimensions["t"]
+    )
+
+    assert area == pytest.approx(expected_area, abs=0.03)
+    assert shape.centroid[0] == pytest.approx(0.0, abs=1e-8)
+    assert shape.centroid[1] > 0.0
+    assert shape.bounds[3] - shape.bounds[2] == pytest.approx(dimensions["d"])
+
+    analysis = formed_section("Cartola Formado", tuple(sorted(dimensions.items())))
+    assert shape.centroid[1] == pytest.approx(analysis.centerline_centroid[1], abs=0.02)
+
+
+def test_formed_hat_requires_enough_lip_length_for_the_bend_radius():
+    dimensions = {"d": 100.0, "bf": 80.0, "c": 3.0, "t": 2.0}
+
+    with pytest.raises(ValueError, match="c > 2t"):
+        cartola_formed_svg_path(**dimensions)
+    with pytest.raises(ValueError, match="c > 2t"):
+        calculate_section_properties("Cartola Formado", dimensions)
+
+
+@pytest.mark.parametrize(
+    ("family", "geometry"),
+    (
+        ("W Laminado", {"d": 200, "bf": 100, "tw": 6, "tf": 8}),
+        ("HP Laminado", {"d": 200, "bf": 100, "tw": 6, "tf": 8}),
+        ("I Laminado", {"d": 200, "bf": 100, "tw": 6, "tf": 8}),
+        ("U Laminado", {"d": 200, "bf": 75, "tw": 6, "tf": 8}),
+        ("L Laminado", {"b": 50, "t": 5}),
+        ("T Laminado", {"d": 100, "bf": 100, "tw": 6, "tf": 8}),
+        ("U Formado", {"d": 100, "bf": 50, "t": 2}),
+        ("C Formado", {"d": 100, "bf": 50, "c": 10, "t": 2}),
+        ("Z Formado", {"d": 100, "bf": 50, "t": 2}),
+        ("Z90 Formado", {"d": 100, "bf": 50, "c": 15, "t": 2}),
+        ("L Formado", {"d": 60, "bf": 50, "t": 2}),
+        ("Cartola Formado", {"d": 100, "bf": 80, "c": 15, "t": 2}),
+        ("Tubular Circular", {"D": 100, "t": 3}),
+        ("Tubular Quadrado", {"b": 100, "t": 3}),
+        ("Tubular Retangular", {"b": 120, "h": 80, "t": 3}),
+        ("Barra Circular", {"d": 20}),
+        ("Barra Redonda", {"d": 20}),
+        ("Barra Quadrada", {"b": 20}),
+        ("Barra Retangular", {"b": 20, "h": 30}),
+        ("Quadrada", {"b": 20}),
+        ("Retangular", {"b": 200, "h": 400}),
+        ("Circular", {"d": 200}),
+        ("Tipo L", {"b": 200, "h": 400, "t": 40}),
+        ("Tipo T", {"b": 200, "h": 400, "t": 40}),
+        ("Tipo I", {"b": 200, "h": 400, "t": 40}),
+        ("Tipo U", {"b": 200, "h": 400, "t": 40}),
+        ("Tipo +", {"b": 200, "h": 400, "t": 40}),
+        ("Retangular Vazado", {"b": 200, "h": 400, "t": 40}),
+        ("Circular Vazado", {"d": 200, "t": 30}),
+    ),
+)
+def test_section_panel_preview_maps_calculator_geometry_for_every_family(family, geometry):
+    shape = section_shape(family, geometry)
+    path = _section_shape_preview_path(shape, 260.0, 150.0)
+    coordinates = [
+        (float(x), float(y))
+        for x, y in re.findall(r"[ML] (-?[\d.]+),(-?[\d.]+)", path)
+    ]
+
+    assert shape is not None
+    assert path.count("M ") == len(shape.loops)
+    assert coordinates
+    assert min(x for x, _y in coordinates) >= 21.0
+    assert max(x for x, _y in coordinates) <= 239.0
+    assert min(y for _x, y in coordinates) >= 21.0
+    assert max(y for _x, y in coordinates) <= 129.0
 
 
 def test_section_shape_mirror_z_reflects_the_centered_profile():

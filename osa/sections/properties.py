@@ -306,8 +306,8 @@ def _cartola(parameters: Mapping[str, float], density_kg_m3: float) -> SectionPr
     thickness = _positive(parameters, "t")
     tw = tf = thickness
     c = _positive(parameters, "c")
-    if d <= 4.0 * tf or bf <= 5.0 * tw or c <= 0.0:
-        raise ValueError("A seção Cartola requer d > 4t, bf > 5t e c > 0.")
+    if d <= 4.0 * tf or bf <= 5.0 * tw or c <= 2.0 * tw:
+        raise ValueError("A seção Cartola requer d > 4t, bf > 5t e c > 2t.")
     web_y = bf / 2.0 - tw / 2.0
     rectangles = (
         _Rectangle(bf, tf, 0.0, tf / 2.0),

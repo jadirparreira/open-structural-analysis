@@ -139,6 +139,10 @@ class ProfileSectionPreview(QWidget):
             if mirrored:
                 offset_y = -offset_y
             return (offset_y, coordinate - centroid_z)
+        if family in {"Z Formado", "Z90 Formado"}:
+            # Point symmetry places the shear center at the centroid. Drawing
+            # both markers at the same point obscures their distinction.
+            return None
         from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
 
         if family in FORMED_FAMILIES:
@@ -171,11 +175,16 @@ class ProfileSectionPreview(QWidget):
                     ) - shape.centroid[0]
                     z = float(geometry["d"]) / 2.0 - point[1] - shape.centroid[1]
                     return (float(y), float(z))
+            if family == "Cartola Formado":
+                # The cartola contour uses the same vertical orientation as
+                # the strip model. Reconcile their centerline/solid centroids.
+                shape = section_shape(family, geometry, mirror_z=mirrored)
+                if shape is not None:
+                    point = properties.centerline_centroid + shear_center
+                    y = point[0] - shape.centroid[0]
+                    z = point[1] - shape.centroid[1]
+                    return (float(y), float(z))
             return (float(shear_center[0]), float(shear_center[1]))
-        # A Z section is point-symmetric, so its shear center coincides with
-        # its centroid even though it has no mirror axis.
-        if family in {"Z Formado", "Z90 Formado"}:
-            return (0.0, 0.0)
         return None
 
     def paintEvent(self, event) -> None:

@@ -7,8 +7,8 @@ com raios de dobra e detalhes próprios de cada família de seção.
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 from math import cos, pi, sin, tan
-
 
 Point = tuple[float, float]
 
@@ -608,55 +608,100 @@ def cartola_formed_svg_path(
     cx: float = 0.0,
     cy: float = 0.0,
 ) -> str:
-    """Build the rounded hat (Cartola) cold-formed section outline."""
+    """Build the exact constant-thickness outline of a formed hat section.
+
+    The centerline bends use a radius of ``1.5t``. Offsetting that centerline
+    by ``t/2`` gives the inside radius ``t`` and outside radius ``2t``.
+    """
     d, bf, c, t = map(float, (d, bf, c, t))
-    _formed_radius(t, d, bf)
-    if d <= 4.0 * t or bf <= 5.0 * t or c <= 0.0:
-        raise ValueError("A seção Cartola requer d > 4t, bf > 5t e c > 0.")
-    xl, xr = cx - bf / 2.0, cx + bf / 2.0
-    y0, y3 = cy - d / 2.0, cy + d / 2.0
-    r_inner = t
-    r_outer = 2.0 * t
-    y1 = y0 + t
-    y2 = y3 - t
-    return (
-        # 1 -> 2: aba inferior esquerda, face interna
-        f"M {xl - c:.2f},{y2:.2f} H {xl - t:.2f} "
-        # 2 -> 3: arco interno de raio t, subindo
-        f"A {r_inner:.2f},{r_inner:.2f} 0 0 0 {xl:.2f},{y2 - t:.2f} "
-        # 3 -> 4: alma esquerda, face externa
-        f"V {y0 + r_outer:.2f} "
-        # 4 -> 5: arco externo superior esquerdo de raio 2t
-        f"A {r_outer:.2f},{r_outer:.2f} 0 0 1 {xl + 2.0 * t:.2f},{y0:.2f} "
-        # 5 -> 6: mesa superior externa
-        f"H {xr - r_outer:.2f} "
-        # 6 -> 7: arco externo superior direito de raio 2t
-        f"A {r_outer:.2f},{r_outer:.2f} 0 0 1 {xr:.2f},{y0 + r_outer:.2f} "
-        # 7 -> 8: alma direita, face externa
-        f"V {y2 - t:.2f} "
-        # 8 -> 9: arco interno inferior direito de raio t
-        f"A {r_inner:.2f},{r_inner:.2f} 0 0 0 {xr + t:.2f},{y2:.2f} "
-        # 9 -> 10 -> 11: aba direita e ponta reta
-        f"H {xr + c:.2f} V {y3:.2f} "
-        # 11 -> 12: face externa da aba inferior direita
-        f"H {xr + t:.2f} "
-        # 12 -> 13: arco externo inferior direito de raio 2t
-        f"A {r_outer:.2f},{r_outer:.2f} 0 0 1 {xr - t:.2f},{y3 - r_outer:.2f} "
-        # 13 -> 14: alma direita, face interna
-        f"V {y1 + t:.2f} "
-        # 14 -> 15: arco interno superior direito de raio t
-        f"A {r_inner:.2f},{r_inner:.2f} 0 0 0 {xr - 2.0 * t:.2f},{y1:.2f} "
-        # 15 -> 16: mesa superior interna
-        f"H {xl + 2.0 * t:.2f} "
-        # 16 -> 17: arco interno superior esquerdo de raio t, descendo
-        f"A {r_inner:.2f},{r_inner:.2f} 0 0 0 {xl + t:.2f},{y1 + t:.2f} "
-        # 17 -> 18: alma esquerda, face interna
-        f"V {y3 - r_outer:.2f} "
-        # 18 -> 19: arco externo inferior esquerdo de raio 2t
-        f"A {r_outer:.2f},{r_outer:.2f} 0 0 1 {xl - t:.2f},{y3:.2f} "
-        # 19 -> 20 -> 1: aba esquerda e fechamento pela ponta reta
-        f"H {xl - c:.2f} V {y2:.2f} Z"
+    if min(d, bf, c, t) <= 0.0 or d <= 4.0 * t or bf <= 5.0 * t or c <= 2.0 * t:
+        raise ValueError("A seção Cartola requer d > 4t, bf > 5t e c > 2t.")
+    half_web_spacing = (bf - t) / 2.0
+    half_depth = (d - t) / 2.0
+    bend_radius = 1.5 * t
+    lip_end = half_web_spacing + c - t / 2.0
+    centerline = (
+        (cx - lip_end, cy - half_depth),
+        (cx - half_web_spacing, cy - half_depth),
+        (cx - half_web_spacing, cy + half_depth),
+        (cx + half_web_spacing, cy + half_depth),
+        (cx + half_web_spacing, cy - half_depth),
+        (cx + lip_end, cy - half_depth),
     )
+
+    def offset_side(side: int) -> list[tuple[str, tuple[float, ...]]]:
+        """Trace one parallel face, retaining circular bend radii."""
+        directions: list[Point] = []
+        for start, end in pairwise(centerline):
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = (dx * dx + dy * dy) ** 0.5
+            directions.append((dx / length, dy / length))
+
+        def left_normal(direction: Point) -> Point:
+            return (-direction[1], direction[0])
+
+        def offset(point: Point, normal: Point) -> Point:
+            return (point[0] + side * t / 2.0 * normal[0],
+                    point[1] + side * t / 2.0 * normal[1])
+
+        start = offset(centerline[0], left_normal(directions[0]))
+        commands: list[tuple[str, tuple[float, ...]]] = [("M", start)]
+        for index in range(1, len(centerline) - 1):
+            vertex = centerline[index]
+            incoming, outgoing = directions[index - 1], directions[index]
+            turn = incoming[0] * outgoing[1] - incoming[1] * outgoing[0]
+            turn_sign = 1 if turn > 0.0 else -1
+            normal_in, normal_out = left_normal(incoming), left_normal(outgoing)
+            center = (
+                vertex[0] - bend_radius * incoming[0] + turn_sign * bend_radius * normal_in[0],
+                vertex[1] - bend_radius * incoming[1] + turn_sign * bend_radius * normal_in[1],
+            )
+            radius = bend_radius - turn_sign * side * t / 2.0
+            arc_start = (
+                center[0] - turn_sign * radius * normal_in[0],
+                center[1] - turn_sign * radius * normal_in[1],
+            )
+            arc_end = (
+                center[0] - turn_sign * radius * normal_out[0],
+                center[1] - turn_sign * radius * normal_out[1],
+            )
+            commands.append(("L", arc_start))
+            commands.append(("A", (radius, radius, 0.0, 0.0, float(turn_sign > 0), *arc_end)))
+
+        end = offset(centerline[-1], left_normal(directions[-1]))
+        commands.append(("L", end))
+        return commands
+
+    def format_point(point: Point) -> str:
+        return f"{point[0]:.6f},{point[1]:.6f}"
+
+    positive_face = offset_side(1)
+    negative_face = offset_side(-1)
+    path: list[str] = []
+    for command, values in positive_face:
+        if command in {"M", "L"}:
+            path.append(f"{command} {format_point((values[0], values[1]))}")
+        else:
+            path.append(
+                f"A {values[0]:.6f},{values[1]:.6f} 0 0 {int(values[4])} "
+                f"{format_point((values[5], values[6]))}"
+            )
+    # Close the strip at the right free edge, then trace the opposite face back.
+    path.append(f"L {format_point((negative_face[-1][1][0], negative_face[-1][1][1]))}")
+    for index in range(len(negative_face) - 1, 0, -1):
+        command, values = negative_face[index]
+        previous = negative_face[index - 1][1]
+        target = ((previous[5], previous[6]) if negative_face[index - 1][0] == "A"
+                  else (previous[0], previous[1]))
+        if command == "L":
+            path.append(f"L {format_point(target)}")
+        else:
+            path.append(
+                f"A {values[0]:.6f},{values[1]:.6f} 0 0 {1 - int(values[4])} "
+                f"{format_point(target)}"
+            )
+    path.append("Z")
+    return " ".join(path)
 
 
 def u_contour_points(
@@ -679,7 +724,6 @@ def u_contour_points(
     x_tip = x_outer + bf
     half_d = d / 2.0
     y_top = half_d
-    y_bottom = -half_d
     free_width = bf - tw - radius - tip_radius
     rise = free_width * tan(angle_deg * pi / 180.0)
     top_inner = half_d - tf - rise

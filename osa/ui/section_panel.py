@@ -1,31 +1,68 @@
-from .common import *
-from .profile_selector import ProfileComboBox
 from PySide6.QtCore import QRegularExpression
 from PySide6.QtGui import QRegularExpressionValidator
-from osa.sections.contours import (
-    c_formed_svg_path,
-    cartola_formed_svg_path,
-    concrete_circular_hollow_svg_path,
-    concrete_circular_svg_path,
-    concrete_i_svg_path,
-    concrete_l_svg_path,
-    concrete_plus_svg_path,
-    concrete_rectangular_hollow_svg_path,
-    concrete_rectangular_svg_path,
-    concrete_t_svg_path,
-    concrete_u_svg_path,
-    i_svg_path,
-    l_formed_svg_path,
-    l_svg_path,
-    mirror_svg_path,
-    rounded_rect_svg_path,
-    t_svg_path,
-    u_formed_svg_path,
-    u_svg_path,
-    w_svg_path,
-    z_formed_svg_path,
-    z90_formed_svg_path,
-)
+
+from osa.sections import section_shape
+
+from .common import *
+from .profile_selector import ProfileComboBox
+
+_SECTION_PREVIEW_DEFAULTS = {
+    "U Formado": {"d": 200.0, "bf": 80.0, "t": 6.0},
+    "C Formado": {"d": 200.0, "bf": 80.0, "c": 40.0, "t": 6.0},
+    "Z Formado": {"d": 200.0, "bf": 80.0, "t": 6.0},
+    "Z90 Formado": {"d": 200.0, "bf": 80.0, "c": 40.0, "t": 6.0},
+    "L Formado": {"d": 200.0, "bf": 80.0, "t": 6.0},
+    "Cartola Formado": {"d": 200.0, "bf": 80.0, "c": 40.0, "t": 6.0},
+    "Tubular Circular": {"D": 200.0, "t": 16.0},
+    "Tubular Quadrado": {"b": 100.0, "t": 8.0},
+    "Tubular Retangular": {"b": 100.0, "h": 200.0, "t": 8.0},
+    "Barra Circular": {"d": 200.0},
+    "Barra Redonda": {"d": 200.0},
+    "Barra Quadrada": {"b": 200.0},
+    "Barra Retangular": {"b": 100.0, "h": 200.0},
+    "Quadrada": {"b": 200.0},
+    "Retangular": {"b": 200.0, "h": 300.0},
+    "Circular": {"d": 200.0},
+    "Tipo L": {"b": 200.0, "h": 300.0, "t": 40.0},
+    "Tipo T": {"b": 240.0, "h": 300.0, "t": 40.0},
+    "Tipo I": {"b": 240.0, "h": 300.0, "t": 40.0},
+    "Tipo U": {"b": 240.0, "h": 300.0, "t": 40.0},
+    "Tipo +": {"b": 240.0, "h": 300.0, "t": 40.0},
+    "Retangular Vazado": {"b": 240.0, "h": 300.0, "t": 40.0},
+    "Circular Vazado": {"d": 240.0, "t": 40.0},
+}
+
+
+def _section_shape_preview_path(shape, width: float, height: float, padding: float = 21.0) -> str:
+    """Map normalized section loops to the calculator's local y-z view."""
+    if shape is None or not shape.loops:
+        return ""
+    left, right, bottom, top = shape.bounds
+    left, right = min(left, 0.0), max(right, 0.0)
+    bottom, top = min(bottom, 0.0), max(top, 0.0)
+    world_width, world_height = max(right - left, 1.0), max(top - bottom, 1.0)
+    scale = min((width - 2.0 * padding) / world_width,
+                (height - 2.0 * padding) / world_height)
+    if scale <= 0.0:
+        return ""
+    center_y, center_z = (left + right) / 2.0, (bottom + top) / 2.0
+
+    def to_screen(y: float, z: float) -> tuple[float, float]:
+        return (
+            width / 2.0 + (y - center_y) * scale,
+            height / 2.0 - (z - center_z) * scale,
+        )
+
+    paths = []
+    for loop in shape.loops:
+        if not loop:
+            continue
+        points = [to_screen(y, z) for y, z in loop]
+        commands = [f"M {points[0][0]:.4f},{points[0][1]:.4f}"]
+        commands.extend(f"L {x:.4f},{y:.4f}" for x, y in points[1:])
+        commands.append("Z")
+        paths.append(" ".join(commands))
+    return " ".join(paths)
 
 
 class SectionPanel(QFrame):
@@ -941,424 +978,26 @@ class SectionPanel(QFrame):
         invalid: bool = False,
         pending: bool = False,
     ) -> None:
-        """Render a proportional outline from the member's stored geometry."""
-        if invalid or pending:
-            # Invalid and incomplete entries are intentionally represented by
-            # the untouched initial preview for the selected family.
-            geometry = None
-        geometry = geometry or {}
+        """Render the same normalized section geometry as the calculator."""
         family = self._section_family
-        concrete_families = {
-            "Retangular", "Circular", "Tipo L", "Tipo T", "Tipo I",
-            "Tipo U", "Tipo +", "Retangular Vazado", "Circular Vazado",
-        }
-        if not geometry and family in {"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"}:
-            geometry = {"d": 200.0, "bf": 80.0, "t": 6.0}
-            if family in {"C Formado", "Z90 Formado", "Cartola Formado"}:
-                geometry["c"] = 40.0
-        elif not geometry and family in {"Tubular Retangular", "Barra Retangular"}:
-            # Give the initial rectangular preview a clearly rectangular
-            # proportion before the user enters the actual dimensions.
-            geometry = {"b": 100.0, "h": 200.0}
-        elif not geometry and family == "Retangular":
-            geometry = {"b": 200.0, "h": 300.0}
-        elif not geometry and family == "Circular":
-            geometry = {"d": 200.0}
-        elif not geometry and family == "Quadrada":
-            geometry = {"b": 200.0}
-        elif not geometry and family == "Tipo L":
-            geometry = {"b": 200.0, "h": 300.0, "t": 40.0}
-        elif not geometry and family in {"Tipo T", "Tipo I", "Tipo U", "Tipo +", "Retangular Vazado"}:
-            geometry = {"b": 240.0, "h": 300.0, "t": 40.0}
-        elif not geometry and family == "Circular Vazado":
-            geometry = {"d": 240.0, "t": 40.0}
-        if family in {"Tubular Circular", "Barra Circular"}:
-            d = float(geometry.get("D", geometry.get("d", 200.0)))
-            bf = d
-            tw = tf = float(geometry.get("t", d * 0.08))
-        elif family in {"Tubular Quadrado", "Barra Quadrada", "Quadrada"}:
-            d = bf = float(geometry.get("b", 200.0))
-            tw = tf = float(geometry.get("t", d * 0.08))
-        elif family in {"Tubular Retangular", "Barra Retangular"}:
-            d = float(geometry.get("h", 200.0))
-            bf = float(geometry.get("b", d))
-            tw = tf = float(geometry.get("t", min(d, bf) * 0.08))
-        elif family == "Circular":
-            d = bf = float(geometry.get("d", 200.0))
-            tw = tf = d * 0.08
-        elif family == "Circular Vazado":
-            d = bf = float(geometry.get("d", 240.0))
-            tw = tf = float(geometry.get("t", d * 0.15))
-        elif family in concrete_families:
-            d = float(geometry.get("h", geometry.get("b", 200.0)))
-            bf = float(geometry.get("b", geometry.get("h", d)))
-            tw = tf = float(geometry.get("t", min(d, bf) * 0.15))
-        else:
-            d = float(geometry.get("d", geometry.get("b", 200.0)))
-            bf = float(geometry.get("bf", geometry.get("b", d)))
-            tw = float(geometry.get("tw", geometry.get("t", 6.0)))
-            tf = float(geometry.get("tf", geometry.get("t", 8.0)))
-        # Follow the available panel width so the drawing frame aligns with
-        # the profile selector and value boxes.
+        if invalid or pending:
+            geometry = None
+        if not geometry:
+            profiles = SECTION_PROFILE_OPTIONS.get(family, ())
+            geometry = (
+                self._default_geometry(profiles[0])
+                if profiles else dict(_SECTION_PREVIEW_DEFAULTS.get(family, {}))
+            )
+
+        try:
+            shape = section_shape(
+                family, geometry, mirror_z=self._section_mirrored,
+            )
+        except (KeyError, TypeError, ValueError):
+            shape = None
+
         canvas_w, canvas_h = max(1.0, float(self.profile_preview.width())), 150.0
-        scale = (canvas_h - 28.0) / float(d)
-        flange_w = min(canvas_w - 34.0, bf * scale)
-        total_h = (canvas_h - 28.0)
-        web_w = max(3.0, tw * scale)
-        flange_h = max(2.0, tf * scale)
-        x0 = (canvas_w - flange_w) / 2.0
-        y0 = 14.0
-        xweb = (canvas_w - web_w) / 2.0
-        yweb = y0 + flange_h
-        bottom_y = y0 + total_h - flange_h
-        if family in concrete_families or family == "Quadrada":
-            if family == "Circular":
-                width = height = float(geometry.get("d", 200.0))
-            elif family == "Quadrada":
-                width = height = float(geometry.get("b", 200.0))
-            elif family == "Circular Vazado":
-                width = height = float(geometry.get("d", 240.0))
-            else:
-                width = float(geometry.get("b", 200.0))
-                height = float(geometry.get("h", 300.0))
-            profile_scale = min(
-                (canvas_w - 34.0) / max(width, 1.0),
-                (canvas_h - 28.0) / max(height, 1.0),
-            )
-            cx, cy = canvas_w / 2.0, y0 + total_h / 2.0
-            if family in {"Retangular", "Quadrada"}:
-                path = concrete_rectangular_svg_path(
-                    width * profile_scale, height * profile_scale, cx, cy
-                )
-            elif family == "Circular":
-                path = concrete_circular_svg_path(width * profile_scale, cx, cy)
-            elif family == "Tipo L":
-                path = concrete_l_svg_path(
-                    width * profile_scale,
-                    height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale,
-                    cx=cx,
-                    cy=cy,
-                )
-            elif family == "Tipo T":
-                path = concrete_t_svg_path(
-                    width * profile_scale, height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale, cx, cy
-                )
-            elif family == "Tipo I":
-                path = concrete_i_svg_path(
-                    width * profile_scale, height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale, cx, cy
-                )
-            elif family == "Tipo U":
-                path = concrete_u_svg_path(
-                    width * profile_scale, height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale, cx, cy
-                )
-            elif family == "Tipo +":
-                path = concrete_plus_svg_path(
-                    width * profile_scale, height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale, cx, cy
-                )
-            elif family == "Retangular Vazado":
-                path = concrete_rectangular_hollow_svg_path(
-                    width * profile_scale, height * profile_scale,
-                    float(geometry.get("t", 40.0)) * profile_scale, cx, cy
-                )
-            else:  # Circular Vazado
-                outer_diameter = width
-                wall = float(geometry.get("t", 40.0))
-                path = concrete_circular_hollow_svg_path(
-                    outer_diameter * profile_scale,
-                    max(0.0, outer_diameter - 2.0 * wall) * profile_scale,
-                    cx,
-                    cy,
-                )
-        elif family == "Tubular Circular":
-            radius = min(canvas_w, total_h) * 0.34
-            cx, cy = canvas_w / 2.0, y0 + total_h / 2.0
-            profile_scale = min(
-                (canvas_w - 34.0) / d,
-                (canvas_h - 28.0) / d,
-            )
-            outer_radius = d * profile_scale / 2.0
-            inner_radius = max(0.0, outer_radius - float(geometry.get("t", d * 0.08)) * profile_scale)
-            radius = outer_radius
-            path = (
-                f"M {cx + radius:.2f},{cy:.2f} "
-                f"A {radius:.2f},{radius:.2f} 0 1 1 {cx - radius:.2f},{cy:.2f} "
-                f"A {radius:.2f},{radius:.2f} 0 1 1 {cx + radius:.2f},{cy:.2f} Z "
-                f"M {cx + inner_radius:.2f},{cy:.2f} "
-                f"A {inner_radius:.2f},{inner_radius:.2f} 0 1 0 {cx - inner_radius:.2f},{cy:.2f} "
-                f"A {inner_radius:.2f},{inner_radius:.2f} 0 1 0 {cx + inner_radius:.2f},{cy:.2f} Z"
-            )
-        elif family in {"Tubular Quadrado", "Tubular Retangular"}:
-            profile_scale = min(
-                (canvas_w - 34.0) / bf,
-                (canvas_h - 28.0) / d,
-            )
-            outer_w = bf * profile_scale
-            outer_h = d * profile_scale
-            wall = float(geometry.get("t", min(d, bf) * 0.08)) * profile_scale
-            inner_w = max(0.0, outer_w - 2.0 * wall)
-            inner_h = max(0.0, outer_h - 2.0 * wall)
-            x_rect = (canvas_w - outer_w) / 2.0
-            y_rect = y0 + (total_h - outer_h) / 2.0
-            path = (
-                f"{rounded_rect_svg_path(x_rect, y_rect, outer_w, outer_h, 2.0 * wall)} "
-                f"{rounded_rect_svg_path(x_rect + wall, y_rect + wall, inner_w, inner_h, wall)}"
-            )
-        elif family in {"Barra Circular", "Barra Quadrada", "Barra Retangular"}:
-            if family == "Barra Circular":
-                radius = min(canvas_w, total_h) * 0.34
-                cx, cy = canvas_w / 2.0, y0 + total_h / 2.0
-                path = (
-                    f"M {cx + radius:.2f},{cy:.2f} "
-                    f"A {radius:.2f},{radius:.2f} 0 1 1 {cx - radius:.2f},{cy:.2f} "
-                    f"A {radius:.2f},{radius:.2f} 0 1 1 {cx + radius:.2f},{cy:.2f} Z"
-                )
-            else:
-                x_rect = (canvas_w - flange_w) / 2.0
-                path = (
-                    f"M {x_rect:.2f},{y0:.2f} H {x_rect + flange_w:.2f} "
-                    f"V {y0 + total_h:.2f} H {x_rect:.2f} V {y0:.2f} Z"
-                )
-        elif family in {"U Formado", "C Formado"}:
-            xweb_outer = x0
-            xweb_inner = x0 + web_w
-            bottom_y = y0 + total_h - flange_h
-            radius = min(
-                3.0,
-                flange_h * 0.65,
-                web_w * 1.2,
-            )
-            path = (
-                f"M {xweb_outer:.2f},{y0:.2f} "
-                f"H {x0 + flange_w:.2f} "
-                f"V {y0 + flange_h:.2f} "
-                f"H {xweb_inner + radius:.2f} "
-                f"Q {xweb_inner:.2f},{y0 + flange_h:.2f} "
-                f"{xweb_inner:.2f},{y0 + flange_h + radius:.2f} "
-                f"V {bottom_y - radius:.2f} "
-                f"Q {xweb_inner:.2f},{bottom_y:.2f} "
-                f"{xweb_inner + radius:.2f},{bottom_y:.2f} "
-                f"H {x0 + flange_w:.2f} "
-                f"V {y0 + total_h:.2f} "
-                f"H {xweb_outer:.2f} "
-                f"V {y0:.2f} "
-                f"Z"
-            )
-        elif family in {"L Laminado", "L Formado"}:
-            path = (
-                f"M {x0:.2f},{y0:.2f} H {x0 + flange_w:.2f} "
-                f"V {y0 + flange_h:.2f} H {x0 + web_w:.2f} "
-                f"V {y0 + total_h:.2f} H {x0:.2f} V {y0:.2f} Z"
-            )
-        elif family == "T Laminado":
-            xweb = (canvas_w - web_w) / 2.0
-            path = (
-                f"M {x0:.2f},{y0:.2f} H {x0 + flange_w:.2f} "
-                f"V {y0 + flange_h:.2f} H {xweb + web_w:.2f} "
-                f"V {y0 + total_h:.2f} H {xweb:.2f} "
-                f"V {y0 + flange_h:.2f} H {x0:.2f} Z"
-            )
-        elif family == "Z Formado":
-            path = (
-                f"M {x0 + flange_w:.2f},{y0:.2f} H {x0:.2f},{y0:.2f} "
-                f"V {y0 + flange_h:.2f} H {xweb + web_w:.2f} "
-                f"V {bottom_y:.2f} H {xweb:.2f} V {y0 + total_h:.2f} "
-                f"H {x0 + flange_w:.2f} V {bottom_y:.2f} H {xweb + web_w:.2f} "
-                f"V {y0 + flange_h:.2f} H {x0 + flange_w:.2f} Z"
-            )
-        elif family == "Cartola Formado":
-            path = (
-                f"M {x0:.2f},{y0:.2f} H {x0 + flange_w:.2f},{y0:.2f} "
-                f"V {y0 + flange_h:.2f} H {xweb + web_w:.2f} "
-                f"V {y0 + total_h - flange_h:.2f} H {xweb:.2f} "
-                f"V {y0 + flange_h:.2f} H {x0:.2f} Z"
-            )
-        else:
-            radius = min(3.0, flange_h * 0.65, web_w * 1.2)
-            path = (
-                f"M {x0:.2f},{y0:.2f} H {x0 + flange_w:.2f} V {yweb:.2f} "
-                f"H {xweb + web_w + radius:.2f} Q {xweb + web_w:.2f},{yweb:.2f} {xweb + web_w:.2f},{yweb + radius:.2f} "
-                f"V {bottom_y - radius:.2f} Q {xweb + web_w:.2f},{bottom_y:.2f} {xweb + web_w + radius:.2f},{bottom_y:.2f} H {x0 + flange_w:.2f} "
-                f"V {y0 + total_h:.2f} H {x0:.2f} V {bottom_y:.2f} "
-                f"H {xweb - radius:.2f} Q {xweb:.2f},{bottom_y:.2f} {xweb:.2f},{bottom_y - radius:.2f} "
-                f"V {yweb + radius:.2f} Q {xweb:.2f},{yweb:.2f} {xweb - radius:.2f},{yweb:.2f} H {x0:.2f} Z"
-            )
-        if family in {"W Laminado", "HP Laminado"} and geometry and {"d", "bf", "tw", "tf"} <= geometry.keys():
-            radius = float(geometry.get("r", geometry.get("r_mm", 10.0)))
-            profile_scale = min(
-                (canvas_w - 34.0) / bf,
-                (canvas_h - 28.0) / d,
-            )
-            path = w_svg_path(
-                d * profile_scale,
-                bf * profile_scale,
-                tw * profile_scale,
-                tf * profile_scale,
-                radius * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "U Laminado" and geometry and {"d", "bf", "tw", "tf"} <= geometry.keys():
-            radius = geometry.get("r", geometry.get("r_mm"))
-            tip_radius = geometry.get("r1", geometry.get("r1_mm"))
-            flange_angle = float(geometry.get("flange_angle_deg", 2.0))
-            profile_scale = min(
-                (canvas_w - 34.0) / bf,
-                (canvas_h - 28.0) / d,
-            )
-            path = u_svg_path(
-                d * profile_scale,
-                bf * profile_scale,
-                tw * profile_scale,
-                tf * profile_scale,
-                None if radius is None else float(radius) * profile_scale,
-                None if tip_radius is None else float(tip_radius) * profile_scale,
-                flange_angle,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "L Laminado" and geometry and {"b", "t"} <= geometry.keys():
-            leg = float(geometry["b"])
-            thickness = float(geometry["t"])
-            inner_radius = geometry.get("r1", geometry.get("r1_mm"))
-            tip_radius = geometry.get("r2", geometry.get("r2_mm"))
-            profile_scale = min(
-                (canvas_w - 34.0) / leg,
-                (canvas_h - 28.0) / leg,
-            )
-            path = l_svg_path(
-                leg * profile_scale,
-                thickness * profile_scale,
-                None if inner_radius is None else float(inner_radius) * profile_scale,
-                None if tip_radius is None else float(tip_radius) * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "T Laminado" and geometry and {"d", "bf", "tw", "tf"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            web_thickness = float(geometry["tw"])
-            flange_thickness = float(geometry["tf"])
-            inner_radius = geometry.get("r1", geometry.get("r1_mm"))
-            tip_radius = geometry.get("r2", geometry.get("r2_mm"))
-            profile_scale = min(
-                (canvas_w - 34.0) / flange_width,
-                (canvas_h - 28.0) / depth,
-            )
-            path = t_svg_path(
-                depth * profile_scale,
-                flange_width * profile_scale,
-                web_thickness * profile_scale,
-                flange_thickness * profile_scale,
-                None if inner_radius is None else float(inner_radius) * profile_scale,
-                None if tip_radius is None else float(tip_radius) * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "I Laminado" and geometry and {"d", "bf", "tw", "tf"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            web_thickness = float(geometry["tw"])
-            flange_thickness = float(geometry["tf"])
-            inner_radius = geometry.get("r1", geometry.get("r1_mm"))
-            tip_radius = geometry.get("r2", geometry.get("r2_mm"))
-            profile_scale = min(
-                (canvas_w - 34.0) / flange_width,
-                (canvas_h - 28.0) / depth,
-            )
-            path = i_svg_path(
-                depth * profile_scale,
-                flange_width * profile_scale,
-                web_thickness * profile_scale,
-                flange_thickness * profile_scale,
-                None if inner_radius is None else float(inner_radius) * profile_scale,
-                None if tip_radius is None else float(tip_radius) * profile_scale,
-                float(geometry.get("flange_angle_deg", 2.0)),
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family in {"U Formado", "C Formado"} and geometry and {"d", "bf", "t"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            thickness = float(geometry["t"])
-            profile_scale = min(
-                (canvas_w - 34.0) / flange_width,
-                (canvas_h - 28.0) / depth,
-            )
-            if family == "U Formado":
-                path = u_formed_svg_path(
-                    depth * profile_scale,
-                    flange_width * profile_scale,
-                    thickness * profile_scale,
-                    cx=canvas_w / 2.0,
-                    cy=y0 + total_h / 2.0,
-                )
-            elif {"d", "bf", "c", "t"} <= geometry.keys():
-                path = c_formed_svg_path(
-                    depth * profile_scale,
-                    flange_width * profile_scale,
-                    float(geometry["c"]) * profile_scale,
-                    thickness * profile_scale,
-                    cx=canvas_w / 2.0,
-                    cy=y0 + total_h / 2.0,
-                )
-        elif family == "Z90 Formado" and geometry and {"d", "bf", "c", "t"} <= geometry.keys():
-            depth, flange_width, thickness = (float(geometry[key]) for key in ("d", "bf", "t"))
-            profile_scale = min((canvas_w - 34.0) / (2 * flange_width + thickness), (canvas_h - 28.0) / depth)
-            path = z90_formed_svg_path(depth * profile_scale, flange_width * profile_scale,
-                                      float(geometry["c"]) * profile_scale, thickness * profile_scale,
-                                      cx=canvas_w / 2.0, cy=y0 + total_h / 2.0)
-        elif family == "Z Formado" and geometry and {"d", "bf", "t"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            thickness = float(geometry["t"])
-            profile_scale = min(
-                (canvas_w - 34.0) / (2.0 * flange_width + thickness),
-                (canvas_h - 28.0) / depth,
-            )
-            path = z_formed_svg_path(
-                depth * profile_scale,
-                flange_width * profile_scale,
-                thickness * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "L Formado" and geometry and {"d", "bf", "t"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            thickness = float(geometry["t"])
-            profile_scale = min(
-                (canvas_w - 34.0) / flange_width,
-                (canvas_h - 28.0) / depth,
-            )
-            path = l_formed_svg_path(
-                depth * profile_scale,
-                flange_width * profile_scale,
-                thickness * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
-        elif family == "Cartola Formado" and geometry and {"d", "bf", "c", "t"} <= geometry.keys():
-            depth = float(geometry["d"])
-            flange_width = float(geometry["bf"])
-            lip = float(geometry["c"])
-            thickness = float(geometry["t"])
-            profile_scale = min(
-                (canvas_w - 34.0) / (flange_width + 2.0 * lip),
-                (canvas_h - 28.0) / depth,
-            )
-            path = cartola_formed_svg_path(
-                depth * profile_scale,
-                flange_width * profile_scale,
-                lip * profile_scale,
-                thickness * profile_scale,
-                cx=canvas_w / 2.0,
-                cy=y0 + total_h / 2.0,
-            )
+        path = _section_shape_preview_path(shape, canvas_w, canvas_h)
         self.profile_preview.setToolTip(
             "Geometria Inválida"
             if invalid
@@ -1386,41 +1025,38 @@ class SectionPanel(QFrame):
                 '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/>'
                 '<path d="M12 9v4"/><path d="M12 17h.01"/></g>'
             )
-        if self._section_mirrored:
-            path = mirror_svg_path(path, canvas_w / 2.0)
-        preview_rotation = (
-            f' transform="rotate(180 {canvas_w / 2.0:g} {canvas_h / 2.0:g})"'
-            if family == "T Laminado" else ""
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas_w:g}" height="{canvas_h:g}" '
+            f'viewBox="0 0 {canvas_w:g} {canvas_h:g}">'
+            '<defs>'
+            '<pattern id="hatch-ansi32" patternUnits="userSpaceOnUse" width="16" height="16" patternTransform="rotate(45)">'
+            '<path d="M 0 0 H 16" stroke="#64748b" stroke-width="1" opacity="0.65"/>'
+            '</pattern>'
+            '<pattern id="hatch-ar-conc" patternUnits="userSpaceOnUse" width="48" height="48">'
+            '<path d="M 4 8 l 5 -3 M 17 5 l 4 4 M 31 10 l 6 -5 M 43 4 l 3 5 '
+            'M 1 24 l 6 -4 M 14 20 l 4 5 M 28 25 l 5 -4 M 40 21 l 6 3 '
+            'M 6 40 l 5 -5 M 19 44 l 4 -3 M 33 39 l 6 5 M 44 45 l 3 -4" '
+            'stroke="#64748b" stroke-width="0.8" opacity="0.65"/>'
+            '<circle cx="10" cy="15" r="0.7" fill="#64748b" opacity="0.65"/>'
+            '<circle cx="25" cy="14" r="0.9" fill="#64748b" opacity="0.65"/>'
+            '<circle cx="38" cy="17" r="0.6" fill="#64748b" opacity="0.65"/>'
+            '<circle cx="8" cy="31" r="0.8" fill="#64748b" opacity="0.65"/>'
+            '<circle cx="23" cy="34" r="0.6" fill="#64748b" opacity="0.65"/>'
+            '<circle cx="42" cy="32" r="0.9" fill="#64748b" opacity="0.65"/>'
+            '</pattern>'
+            '<pattern id="hatch-wood" patternUnits="userSpaceOnUse" width="72" height="48" patternTransform="rotate(45)">'
+            '<path d="M 0 8 C 12 2, 24 14, 36 8 S 60 2, 72 8 '
+            'M 0 24 C 12 18, 24 30, 36 24 S 60 18, 72 24 '
+            'M 0 40 C 12 34, 24 46, 36 40 S 60 34, 72 40" '
+            'fill="none" stroke="#64748b" stroke-width="0.9" opacity="0.65"/>'
+            '</pattern>'
+            '</defs>'
+            f'<rect x="0.75" y="0.75" width="{canvas_w - 1.5:g}" '
+            f'height="{canvas_h - 1.5:g}" rx="6" fill="#fff" stroke="#d0d7de" stroke-width="1"/>'
+            f'<path d="{path}" fill="url(#{self._hatch_pattern_id(family)})" '
+            f'fill-rule="evenodd" stroke="#24292f" stroke-width="1.2" stroke-linejoin="round"/>'
+            f'{invalid_icon}</svg>'
         )
-        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{canvas_w:g}" height="{canvas_h:g}" '
-               f'viewBox="0 0 {canvas_w:g} {canvas_h:g}">'
-               '<defs>'
-               '<pattern id="hatch-ansi32" patternUnits="userSpaceOnUse" width="16" height="16" patternTransform="rotate(45)">'
-               '<path d="M 0 0 H 16" stroke="#64748b" stroke-width="1" opacity="0.65"/>'
-               '</pattern>'
-               '<pattern id="hatch-ar-conc" patternUnits="userSpaceOnUse" width="48" height="48">'
-               '<path d="M 4 8 l 5 -3 M 17 5 l 4 4 M 31 10 l 6 -5 M 43 4 l 3 5 '
-               'M 1 24 l 6 -4 M 14 20 l 4 5 M 28 25 l 5 -4 M 40 21 l 6 3 '
-               'M 6 40 l 5 -5 M 19 44 l 4 -3 M 33 39 l 6 5 M 44 45 l 3 -4" '
-               'stroke="#64748b" stroke-width="0.8" opacity="0.65"/>'
-               '<circle cx="10" cy="15" r="0.7" fill="#64748b" opacity="0.65"/>'
-               '<circle cx="25" cy="14" r="0.9" fill="#64748b" opacity="0.65"/>'
-               '<circle cx="38" cy="17" r="0.6" fill="#64748b" opacity="0.65"/>'
-               '<circle cx="8" cy="31" r="0.8" fill="#64748b" opacity="0.65"/>'
-               '<circle cx="23" cy="34" r="0.6" fill="#64748b" opacity="0.65"/>'
-               '<circle cx="42" cy="32" r="0.9" fill="#64748b" opacity="0.65"/>'
-               '</pattern>'
-               '<pattern id="hatch-wood" patternUnits="userSpaceOnUse" width="72" height="48" patternTransform="rotate(45)">'
-               '<path d="M 0 8 C 12 2, 24 14, 36 8 S 60 2, 72 8 '
-               'M 0 24 C 12 18, 24 30, 36 24 S 60 18, 72 24 '
-               'M 0 40 C 12 34, 24 46, 36 40 S 60 34, 72 40" '
-               'fill="none" stroke="#64748b" stroke-width="0.9" opacity="0.65"/>'
-               '</pattern>'
-               '</defs>'
-               f'<rect x="0.75" y="0.75" '
-               f'width="{canvas_w - 1.5:g}" height="{canvas_h - 1.5:g}" rx="6" fill="#fff" stroke="#d0d7de" stroke-width="1"/>'
-               f'<path d="{path}"{preview_rotation} fill="url(#{self._hatch_pattern_id(family)})" fill-rule="evenodd" stroke="#24292f" stroke-width="1.2" stroke-linejoin="round"/>'
-               f'{invalid_icon}</svg>')
         pixmap = QPixmap(int(canvas_w), int(canvas_h))
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)

@@ -71,6 +71,50 @@ def test_formed_angle_shear_center_matches_the_drawn_section_coordinates(mirrore
     assert shear_center == pytest.approx((expected_y, 13.68536), abs=1e-4)
 
 
+@pytest.mark.parametrize(
+    "family, geometry",
+    (
+        ("Z Formado", {"d": 100.0, "bf": 50.0, "t": 2.0}),
+        ("Z90 Formado", {"d": 100.0, "bf": 50.0, "c": 15.0, "t": 2.0}),
+    ),
+)
+def test_point_symmetric_formed_z_profiles_hide_the_coincident_ct_marker(family, geometry):
+    from osa.ui.verification_calculator import ProfileSectionPreview
+
+    model = StructuralModel()
+    model.add_node("N1", 0, 0, 0)
+    model.add_node("N2", 1, 0, 0)
+    model.add_bar("B1", "N1", "N2")
+    model.update_bar_section("B1", family)
+    model.update_member_profile("B1", family, geometry)
+
+    assert ProfileSectionPreview._shear_center_position(model.bars["B1"]) is None
+
+
+@pytest.mark.parametrize("mirrored", (False, True))
+def test_formed_hat_shear_center_matches_the_drawn_section_coordinates(mirrored):
+    from osa.sections import section_shape
+    from osa.ui.verification_calculator import ProfileSectionPreview
+
+    model = StructuralModel()
+    model.add_node("N1", 0, 0, 0)
+    model.add_node("N2", 1, 0, 0)
+    model.add_bar("B1", "N1", "N2")
+    model.update_bar_section("B1", "Cartola Formado")
+    model.update_member_profile("B1", "Cartola Formado", {
+        "d": 100.0, "bf": 80.0, "c": 15.0, "t": 2.0,
+    })
+    model.update_member_section_mirrored("B1", mirrored)
+
+    shear_center = ProfileSectionPreview._shear_center_position(model.bars["B1"])
+    shape = section_shape("Cartola Formado", {
+        "d": 100.0, "bf": 80.0, "c": 15.0, "t": 2.0,
+    }, mirror_z=mirrored)
+
+    assert shear_center == pytest.approx((0.0, 87.42545), abs=1e-4)
+    assert shape.centroid[1] > 0
+
+
 def test_calculator_section_and_profile_selectors_update_the_whole_group():
     from osa.ui.common import SECTION_PROFILE_OPTIONS
     from osa.ui.verification_calculator import VerificationCalculator
