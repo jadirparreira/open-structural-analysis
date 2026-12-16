@@ -156,6 +156,21 @@ class ProfileSectionPreview(QWidget):
             # The equal-leg formed angle is analyzed in principal axes. Convert
             # its shear-center coordinates back to the section's displayed Y/Z.
             shear_center = properties.principal_transform @ properties.shear_center
+            if family == "L Formado":
+                # The strip model places the vertical leg at x=0 and the
+                # horizontal leg at y=0. The calculator sketch centers the
+                # solid contour and draws that horizontal leg at +z, so map
+                # both the coordinate origin and the reversed vertical axis.
+                shape = section_shape(family, geometry, mirror_z=mirrored)
+                if shape is not None:
+                    point = properties.centerline_centroid + shear_center
+                    y = (
+                        float(geometry["bf"]) / 2.0 - point[0]
+                        if mirrored
+                        else point[0] - float(geometry["bf"]) / 2.0
+                    ) - shape.centroid[0]
+                    z = float(geometry["d"]) / 2.0 - point[1] - shape.centroid[1]
+                    return (float(y), float(z))
             return (float(shear_center[0]), float(shear_center[1]))
         # A Z section is point-symmetric, so its shear center coincides with
         # its centroid even though it has no mirror axis.

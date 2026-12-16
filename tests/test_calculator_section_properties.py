@@ -49,6 +49,28 @@ def test_section_properties_match_memorial_and_use_read_only_unit_boxes():
     app.processEvents()
 
 
+@pytest.mark.parametrize(
+    "mirrored, expected_y",
+    ((False, -13.68536), (True, 13.97831)),
+)
+def test_formed_angle_shear_center_matches_the_drawn_section_coordinates(mirrored, expected_y):
+    from osa.ui.verification_calculator import ProfileSectionPreview
+
+    model = StructuralModel()
+    model.add_node("N1", 0, 0, 0)
+    model.add_node("N2", 1, 0, 0)
+    model.add_bar("B167", "N1", "N2")
+    model.update_bar_section("B167", "L Formado")
+    model.update_member_profile("B167", "L Formado 50 x 50 x 3.00", {
+        "d": 50.0, "bf": 50.0, "t": 3.0,
+    })
+    model.update_member_section_mirrored("B167", mirrored)
+
+    shear_center = ProfileSectionPreview._shear_center_position(model.bars["B167"])
+
+    assert shear_center == pytest.approx((expected_y, 13.68536), abs=1e-4)
+
+
 def test_calculator_section_and_profile_selectors_update_the_whole_group():
     from osa.ui.common import SECTION_PROFILE_OPTIONS
     from osa.ui.verification_calculator import VerificationCalculator

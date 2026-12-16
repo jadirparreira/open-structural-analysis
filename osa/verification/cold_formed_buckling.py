@@ -31,6 +31,7 @@ class Section:
     samples: np.ndarray
     weights: np.ndarray
     principal_transform: np.ndarray
+    centerline_centroid: np.ndarray
 
 
 @lru_cache(maxsize=128)
@@ -123,6 +124,7 @@ def section(family, dimensions, mirrored=False):
         samples,
         weights,
         np.eye(2),
+        center.copy(),
     )
     # The equal-leg angle is singly symmetric. Use its principal basis for the
     # section checks and the finite-strip load cases; the caller transforms
