@@ -317,6 +317,8 @@ class Capacities:
         n_major = _euler(e, values[1], le_major)
         n_minor = _euler(e, values[0], le_minor)
         self.r0 = r0 = sqrt(np.trace(sec.inertia) / sec.area + sec.shear_center @ sec.shear_center)
+        # The section-properties panel calls this same polar radius rt.
+        self.rt = r0
         n_torsion = (_euler(e, sec.warping, lt) + g * sec.torsion) / r0**2
         sx, sz = vectors.T @ sec.shear_center / r0
         metric = np.array([[1.0, 0.0, sx], [0.0, 1.0, sz], [sx, sz, 1.0]])
@@ -575,6 +577,17 @@ class Capacities:
         cm_factor_name = "Cm,y" if axis == 0 else "Cm,z"
         cm_factor_value = float(self.cm_y if axis == 0 else self.cm_z)
         cb_formula_kind = self._cb_formula_kind(axis)
+        me_substitution = {}
+        if me is not None and isfinite(me) and cb_formula_kind in {"direct", "half_minor"}:
+            me_substitution = {"r0_mm": self.r0, "rt_mm": self.rt, "nt_n": self.nt_ltb}
+            if cb_formula_kind == "half_minor":
+                me_substitution["n_minor_n"] = self.ne_minor_ltb
+            else:
+                me_substitution["n_perp_n"] = self.nz_ltb if axis == 0 else self.ny_ltb
+            if all(isfinite(value) for value in me_substitution.values()):
+                me_substitution = {key: float(value) for key, value in me_substitution.items()}
+            else:
+                me_substitution = {}
         if method == "MLE":
             self.notes.extend(width_yield.get("warnings", ()))
             self.notes.extend(width_ltb.get("warnings", ()))
@@ -596,6 +609,7 @@ class Capacities:
             "Cb": cb_factor_value,
             cb_factor_name: cb_factor_value,
             "Cb_formula_kind": cb_formula_kind,
+            "Me_substitution": me_substitution,
             "Cm": cm_factor_value,
             cm_factor_name: cm_factor_value,
             "Wg_mm3": float(my * 1e6 / self.fy),
@@ -633,11 +647,12 @@ class Capacities:
         if self.family.startswith("Z"):
             if axis:
                 return inf if self.sec.inertia[1, 1] > self.sec.inertia[0, 0] else None
-            return 0.5 * cb * self.r0 * sqrt(self.ne_minor_ltb * self.nt_ltb) / 1e6
+            return 0.5 * cb * self.rt * sqrt(self.ne_minor_ltb * self.nt_ltb) / 1e6
         symmetry_axis = int(self.family == "Cartola Formado")
         if axis == symmetry_axis:
             perpendicular = self.nz_ltb if axis == 0 else self.ny_ltb
-            return cb * self.r0 * sqrt(perpendicular * self.nt_ltb) / 1e6
+            radius = self.rt if axis == 0 else self.r0
+            return cb * radius * sqrt(perpendicular * self.nt_ltb) / 1e6
         ns = self.ny_ltb if symmetry_axis == 0 else self.nz_ltb
         coordinate = 1 - axis
         s = self.sec
@@ -648,9 +663,10 @@ class Capacities:
             2 * s.inertia[coordinate, coordinate]
         ) + abs(offset)
         cs = 1 if sign * offset > 0 else -1
-        root = sqrt(j * j + self.r0**2 * self.nt_ltb / ns)
+        radius = self.rt if axis == 0 else self.r0
+        root = sqrt(j * j + radius**2 * self.nt_ltb / ns)
         cm = self.cm_y if axis == 0 else self.cm_z
-        return self.r0**2 * self.nt_ltb / (root - cs * j) / cm / 1e6
+        return radius**2 * self.nt_ltb / (root - cs * j) / cm / 1e6
 
     def width_check(self, n, my):
         ratios = []

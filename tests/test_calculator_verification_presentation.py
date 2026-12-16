@@ -5,9 +5,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from osa.domain import AnalysisResult, StructuralModel
+from osa.domain import AnalysisResult
+from osa.memorial_data import calculation_memory
+from osa.model import StructuralModel
+from osa.ui.calculation_memorial_dialog import CalculationMemorialDialog
 from osa.ui.calculator_verifications import CalculatorVerifications
 from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
+from osa.verification.runner import verify_model
 from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
 
@@ -90,4 +94,44 @@ def test_common_check_results_use_the_same_percent_bar_and_demand_display(app, s
     assert accordion.ratio.text() == "40,0%"
     assert accordion.progress.value() == 400
     assert accordion.values.text() == "20,00 / 50,00 kN"
+    panel.close()
+
+
+@pytest.mark.parametrize(("section", "geometry"), [
+    ("W Laminado", {"d": 203.0, "bf": 102.0, "tw": 5.8, "tf": 6.5}),
+    ("HP Laminado", {"d": 200.0, "bf": 200.0, "tw": 10.0, "tf": 10.0}),
+    ("I Laminado", {"d": 76.2, "bf": 59.18, "tw": 4.32, "tf": 6.6}),
+    ("U Laminado", {"d": 76.2, "bf": 35.81, "tw": 4.32, "tf": 6.93}),
+    ("L Laminado", {"b": 100.0, "t": 10.0}),
+    ("T Laminado", {"d": 50.8, "bf": 50.8, "tw": 6.35, "tf": 6.35}),
+])
+def test_unloaded_rolled_checks_show_zero_and_equations_only_in_calculator(app, section, geometry):
+    model = _model(section)
+    model.update_bar_material("B1", "ASTM A36", model.materials["ASTM A36"])
+    model.update_member_profile("B1", "Perfil de teste", geometry)
+    sample = {"x": 0.0, "axial": 0.0}
+    model.analysis_results = [AnalysisResult(
+        model.revision, "ELU", member_results={"B1": {"samples": [sample]}},
+    )]
+    model.verification_results = verify_model(model)["results"]
+    panel = CalculatorVerifications(model)
+    display_memory = panel.configure_for(("B1",))
+    official_memory = calculation_memory(model, ("B1",))
+
+    for key, _, _ in panel._CHECKS:
+        if key == "slenderness":
+            continue
+        accordion = panel.accordions[key]
+        assert accordion.ratio.text() == "0,0%", key
+        assert accordion.progress.value() == 0
+        if key.startswith(("axial_", "flexion_", "shear_")):
+            assert accordion.values.text().startswith("0,00 / ")
+            assert "—" not in accordion.values.text()
+        assert official_memory[key]["verification"]["status"] == "not_applicable"
+        html, equations = CalculationMemorialDialog.render_verification_section(display_memory, key, 1000)
+        assert equations, key
+        assert "Sem solicitação para esta verificação" in html
+        assert "Combinação" not in html
+        assert "APROVADO" not in html
+    assert sample == {"x": 0.0, "axial": 0.0}
     panel.close()

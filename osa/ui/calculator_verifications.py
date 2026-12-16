@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from concurrent.futures import Future
+from copy import copy
 from html import escape
 from math import isfinite
 from threading import Event, Lock
@@ -30,10 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from osa.domain import AnalysisResult
 from osa.memorial_data import calculation_memory
 from osa.verification.cold_formed import CHECKS as FORMED_CHECKS, METHODS, RULES as FORMED_RULES
 from osa.verification.cold_formed_buckling import FAMILIES as FORMED_FAMILIES
-from osa.verification.elements import verification_elements
+from osa.verification.elements import VerificationElement, verification_elements
+from osa.verification.runner import _ROUTINES
 from osa.verification.tubular_profiles import (
     CIRCULAR_RULES as CIRCULAR_TUBULAR_RULES,
     FAMILIES as TUBULAR_FAMILIES,
@@ -48,6 +51,86 @@ from .math_equations import EQUATION_OBJECT_TYPE, EQUATION_SVG_PROPERTY, SvgEqua
 _DETAIL_CACHE_LIMIT = 32
 _DETAIL_CACHE_LOCK = Lock()
 _DETAIL_CACHE = OrderedDict()
+_ROLLED_FAMILIES = frozenset({
+    "W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado",
+})
+_DIRECT_RESISTANCE_KEYS = {
+    "axial_tension": ("Nt_Rd_kn",), "axial_compression": ("Nc_Rd_kn",),
+    "flexion_y": ("Mrd_kn_cm", "My_Rd_kn_cm", "MRd_kn_cm"),
+    "flexion_z": ("Mrd_z_kn_cm", "Mz_Rd_kn_cm", "MRd_kn_cm"),
+    "shear_y": ("Vrd_y_kn", "Vrd_kn"), "shear_z": ("Vrd_z_kn", "Vrd_kn"),
+}
+_RESISTANCE_KEYS = {**_DIRECT_RESISTANCE_KEYS, "torsion": ("T_Rd_kn_cm",)}
+
+
+def _resistance(key, result, *, rolled=False):
+    parameters = result.get("parameters") or {}
+    fields = _RESISTANCE_KEYS[key]
+    if rolled and key.startswith("shear_"):
+        fields += ("VRd_kn",)
+    return next((parameters[name] for name in fields if name in parameters), None)
+
+
+def _has_resistance(value):
+    return isinstance(value, (int, float)) and isfinite(value) and value > 0
+
+
+def _rolled_display_checks(model, names, family, checks):
+    """Prepare calculator cards for checks with no governing demand."""
+    without_demand = {key for key, check in checks.items() if (check or {}).get("status") == "not_applicable"}
+    if not without_demand:
+        return checks
+
+    display = dict(checks)
+    reference = None
+    for key, routine in zip(_DIRECT_RESISTANCE_KEYS, _ROUTINES[family][:6], strict=True):
+        if key not in without_demand:
+            continue
+        check = checks[key]
+        if not _has_resistance(_resistance(key, check, rolled=True)) or (family == "T Laminado" and key == "flexion_y"):
+            if reference is None:
+                # Some routines skip resistance calculations without demand. Give them
+                # both signs in an isolated reference case and use only their parameters.
+                fields = ("axial", "moment_y", "moment_z", "shear_y", "shear_z")
+                samples = tuple(dict.fromkeys(fields, sign) for sign in (1.0, -1.0))
+                reference = (AnalysisResult(
+                    model.revision, "", member_results={name: {"samples": samples} for name in names},
+                ),)
+                reference_model = copy(model)
+                element = VerificationElement("", "", names)
+            check = routine(element, reference_model, reference)
+        demand_key = "applied_kn_cm" if key.startswith("flexion_") else "applied_kn"
+        available = check.get("status") != "not_checked" and _has_resistance(_resistance(key, check, rolled=True))
+        display[key] = {
+            "status": "checked" if available else "not_checked",
+            "detail": "" if available else check.get("detail") or "resistência de cálculo indisponível",
+            "parameters": check.get("parameters") or {},
+            demand_key: 0.0, "utilization": 0.0, "zero_demand": True,
+        }
+
+    for key, axial_key in (("flexao_obliqua", None), ("flexotracao", "axial_tension"),
+                           ("flexocompressao", "axial_compression")):
+        if key not in without_demand:
+            continue
+        component_keys = {"My_Rd_kn_cm": "flexion_y", "Mz_Rd_kn_cm": "flexion_z"}
+        if axial_key is not None:
+            component_keys["N_Rd_kn"] = axial_key
+        capacities = {
+            parameter: _resistance(component, display.get(component) or {})
+            for parameter, component in component_keys.items()
+        }
+        available = all(
+            (display.get(component) or {}).get("status") == "checked" and _has_resistance(capacities[parameter])
+            for parameter, component in component_keys.items()
+        )
+        display[key] = {
+            "status": "checked" if available else "not_checked",
+            "detail": "resistência de cálculo indisponível para a interação" if not available else "",
+            "parameters": capacities,
+            "applied_kn": 0.0, "applied_my_kn_cm": 0.0, "applied_mz_kn_cm": 0.0,
+            "utilization": 0.0, "zero_demand": True,
+        }
+    return display
 
 
 def _number(value, decimals=3):
@@ -299,7 +382,7 @@ class _CheckAccordion(QFrame):
         status = result.get("status")
         utilization = result.get("utilization")
         valid = isinstance(utilization, (int, float)) and isfinite(utilization)
-        if status == "checked" and valid:
+        if (status == "checked" or result.get("zero_demand")) and valid:
             text = f"{_number(utilization * 100, 1)}%"
             color = "#0969da" if utilization <= 1 else "#cf222e"
             bar_color = "#0969da" if utilization < 1 else "#cf222e"
@@ -320,19 +403,11 @@ class _CheckAccordion(QFrame):
             self.details.set_memory(memory, self.key, cache_context)
 
     def _demand_resistance(self, result):
-        parameters = result.get("parameters") or {}
-        resistance_keys = {
-            "axial_tension": ("Nt_Rd_kn",), "axial_compression": ("Nc_Rd_kn",),
-            "flexion_y": ("Mrd_kn_cm", "My_Rd_kn_cm", "MRd_kn_cm"),
-            "flexion_z": ("Mrd_z_kn_cm", "Mz_Rd_kn_cm", "MRd_kn_cm"),
-            "shear_y": ("Vrd_y_kn", "Vrd_kn"), "shear_z": ("Vrd_z_kn", "Vrd_kn"),
-            "torsion": ("T_Rd_kn_cm",),
-        }
-        if self.key not in resistance_keys:
+        if self.key not in _RESISTANCE_KEYS:
             return "Sd / Rd" if self.key != "slenderness" else "Limites de esbeltez"
         moment = self.key.startswith("flexion_") or self.key == "torsion"
         demand = result.get("applied_kn_cm" if moment else "applied_kn")
-        resistance = next((parameters[key] for key in resistance_keys[self.key] if key in parameters), None)
+        resistance = _resistance(self.key, result, rolled=self._memory.get("profile_type") in _ROLLED_FAMILIES)
         scale = 100.0 if moment else 1.0
         unit = "kN·m" if moment else "kN"
         demand = demand / scale if demand is not None else None
@@ -409,8 +484,7 @@ class _CheckAccordion(QFrame):
 
 class CalculatorVerifications(QFrame):
     verify_requested = Signal(tuple, str)
-    _FAMILIES: ClassVar[frozenset] = frozenset({
-        "W Laminado", "HP Laminado", "I Laminado", "U Laminado", "L Laminado", "T Laminado",
+    _FAMILIES: ClassVar[frozenset] = _ROLLED_FAMILIES | frozenset({
         "Barra Circular", "Barra Quadrada", "Barra Retangular",
     }) | FORMED_FAMILIES
     _FAMILIES = _FAMILIES | TUBULAR_FAMILIES
@@ -569,6 +643,17 @@ class CalculatorVerifications(QFrame):
                 memory[key] = {}
             summary = {}
         checks = summary.get("checks") or {}
+        family = memory.get("profile_type")
+        if family in _ROLLED_FAMILIES:
+            display_checks = _rolled_display_checks(self.model, self._names, family, checks)
+            if display_checks is not checks:
+                memory = {
+                    **memory,
+                    "verification_summary": {**summary, "checks": display_checks},
+                    **{key: {"verification": result} for key, result in display_checks.items()
+                       if (result or {}).get("zero_demand")},
+                }
+                checks = display_checks
         prewarm_priority = {}
         original_clauses = {key: clause for key, _, clause in self._CHECKS}
         for key, accordion in self.accordions.items():

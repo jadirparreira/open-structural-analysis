@@ -148,10 +148,12 @@ class CalculationMemorialDialog(QDialog):
         max_equation_width: float = 644.0,
         equation_latex: dict[str, str] | None = None,
         verification_sections: dict[str, str] | None = None,
+        zero_demand: bool = False,
     ) -> str:
         from osa.verification.cold_formed import CHECKS, METHODS
         from osa.verification.cold_formed_buckling import FAMILIES
-        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES, CHECK_KEYS as TUBULAR_CHECK_KEYS
+        from osa.verification.tubular_profiles import CHECK_KEYS as TUBULAR_CHECK_KEYS
+        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
         equation_objects = equation_objects if equation_objects is not None else {}
         equation_latex = equation_latex if equation_latex is not None else {}
@@ -311,6 +313,9 @@ class CalculationMemorialDialog(QDialog):
             fallback: str,
             indent_continuations: bool = True,
         ) -> str:
+            if zero_demand:
+                latex_lines = tuple(line.replace(r"\quad\mathbf{APROVADO}", "") for line in latex_lines)
+                fallback = fallback.removesuffix(" APROVADO")
             rendered_lines = []
             expanded_lines = tuple(
                 part for latex in latex_lines for part in wrap_equation(latex)
@@ -1983,13 +1988,19 @@ class CalculationMemorialDialog(QDialog):
             selected_moment = flexion_z_verification.get("signed_moment_kn_cm")
             selected_sign = "negativo" if selected_moment is not None and selected_moment < 0.0 else "positivo"
             selected_mode = "FLA" if selected_moment is not None and selected_moment < 0.0 else "FLM"
-            if u_weak_axis:
+            if u_weak_axis and zero_demand:
+                flexion_z_content += (
+                    '<p style="margin:8px 0 4px;color:#57606a">'
+                    'Resistência de referência igual à menor entre os dois sentidos de flexão.</p>'
+                )
+            elif u_weak_axis:
                 flexion_z_content += (
                     f'<p style="margin:8px 0 4px;color:#57606a">'
                     f"Para a combinação governante, Mz é {selected_sign}; aplica-se {selected_mode}.</p>"
                 )
             utilization_line_z = equation_triplet(
-                r"\eta_z", r"\dfrac{|M_{z,Sd}|}{M_{z,Rd}^{(sinal)}}",
+                r"\eta_z", (r"\dfrac{|M_{z,Sd}|}{M_{z,Rd}}" if zero_demand
+                            else r"\dfrac{|M_{z,Sd}|}{M_{z,Rd}^{(sinal)}}"),
                 rf"\dfrac{{{decimal(applied)}}}{{{decimal(selected_resistance)}}}",
                 rf"{decimal(utilization * 100.0, 2)}\,\%\quad\mathbf{{{status}}}",
             )
@@ -2651,6 +2662,9 @@ class CalculationMemorialDialog(QDialog):
             parts.append(f"<p>MRD aplicado nesta verificação: {escape(parameters['fallback'])}.</p>")
         if item.get("detail"):
             parts.append(f"<p>{escape(item['detail'])}</p>")
+        if parameters.get("unavailable"):
+            parts.append(f"<p>{escape(str(parameters['unavailable']))}</p>")
+            return "".join(parts)
         if key == "flexion_y":
             for note in (memory.get("verification_summary") or {}).get("notes", ()):
                 parts.append(f"<p>{escape(note)}</p>")
@@ -2764,13 +2778,8 @@ class CalculationMemorialDialog(QDialog):
         from osa.verification.cold_formed_buckling import FAMILIES
         from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
-        if memory.get("profile_type") in FAMILIES:
-            reduced = {
-                "profile_type": memory["profile_type"],
-                "verification_summary": memory.get("verification_summary"),
-                key: memory.get(key),
-            }
-        elif memory.get("profile_type") in TUBULAR_FAMILIES:
+        uses_direct_checks = memory.get("profile_type") in FAMILIES | TUBULAR_FAMILIES
+        if uses_direct_checks:
             reduced = {
                 "profile_type": memory["profile_type"],
                 "verification_summary": memory.get("verification_summary"),
@@ -2789,10 +2798,18 @@ class CalculationMemorialDialog(QDialog):
         if key != "slenderness":
             summary["slenderness_summary"] = {}
         reduced["verification_summary"] = summary
+        if uses_direct_checks:
+            check_result = memory.get(key) or {}
+        elif key == "slenderness":
+            check_result = summary.get("slenderness_summary") or {}
+        else:
+            check_result = (summary.get("checks") or {}).get(key) or {}
+        zero_demand = bool(check_result.get("zero_demand"))
         equations: dict[str, bytes] = {}
         sections: dict[str, str] = {}
         CalculationMemorialDialog._render(
             reduced, equations, max_equation_width=max(180.0, width), verification_sections=sections,
+            zero_demand=zero_demand,
         )
         content = sections.get(key, "")
         # The accordion already supplies the block's title and clause.
@@ -2803,20 +2820,9 @@ class CalculationMemorialDialog(QDialog):
             content,
             flags=re.DOTALL | re.IGNORECASE,
         )
-        from osa.verification.cold_formed_buckling import FAMILIES
-        from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
-
-        if memory.get("profile_type") in FAMILIES | TUBULAR_FAMILIES:
-            check_result = memory.get(key) or {}
-        else:
-            verification_summary = memory.get("verification_summary") or {}
-            check_result = (
-                (verification_summary.get("slenderness_summary") or {})
-                if key == "slenderness"
-                else (verification_summary.get("checks") or {}).get(key, {})
-            )
         combination = check_result.get("critical_combination") or "—"
-        context = f'<p style="margin:0 0 8px;color:#57606a">Combinação: {escape(str(combination))}</p>'
+        context = "Sem solicitação para esta verificação." if zero_demand else f"Combinação: {escape(str(combination))}"
+        context = f'<p style="margin:0 0 8px;color:#57606a">{context}</p>'
         content = context + content
         return content, equations
 
