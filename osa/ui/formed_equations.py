@@ -644,34 +644,57 @@ def _shear(p, axis, resistance):
     symbols, capacities = [], []
     for i, plate in enumerate(plates, 1):
         h, t, k, fy, e, rd = (plate[key] for key in ("h_mm", "t_mm", "kv", "fy_mpa", "E_mpa", "V_Rd_kn"))
+        # Display shear equations in kN and cm, consistent with NBR 14762.
+        h_cm, t_cm, fy_kn_cm2, e_kn_cm2 = h / 10, t / 10, fy / 100, e / 100
         factor = sqrt(e * k / fy)
         yield _step(
             "Relação altura/espessura da chapa",
-            rf"(\dfrac{{h}}{{t}})_{{{i}}}",
+            rf"\left(\dfrac{{h}}{{t}}\right)_{{{i}}}",
             r"\dfrac{h}{t}",
             h / t,
             substitution=_numeric_fraction(h, t),
         )
+        yield (
+            "Coeficiente de flambagem por cisalhamento",
+            rf"k_{{v,{i}}} = {_num(k)}",
+            f"kv,{i} = {_num(k)}",
+        )
+        limit_1 = 1.08 * factor
+        limit_2 = 1.4 * factor
+        ratio_value = h / t
+        ratio_expr = rf"\dfrac{{{_num(h_cm)}\,\mathrm{{cm}}}}{{{_num(t_cm)}\,\mathrm{{cm}}}}"
+        indexed_kv = rf"k_{{v,{i}}}"
+        bound_1_expr = rf"1{{,}}08\sqrt{{\dfrac{{{_quantity(e_kn_cm2, 'kN/cm^2')}\cdot {_num(k)}}}{{{_quantity(fy_kn_cm2, 'kN/cm^2')}}}}}"
+        bound_2_expr = rf"1{{,}}4\sqrt{{\dfrac{{{_quantity(e_kn_cm2, 'kN/cm^2')}\cdot {_num(k)}}}{{{_quantity(fy_kn_cm2, 'kN/cm^2')}}}}}"
         if h / t <= 1.08 * factor:
             formula = r"0{,}6 f_y h t"
-            subst = rf"0{{,}}6\cdot {_quantity(fy, 'MPa')}\cdot {_quantity(h, 'mm')}\cdot {_quantity(t, 'mm')}"
+            subst = rf"0{{,}}6\cdot {_quantity(fy_kn_cm2, 'kN/cm^2')}\cdot {_quantity(h_cm, 'cm')}\cdot {_quantity(t_cm, 'cm')}"
+            condition = rf"\dfrac{{h}}{{t}}\leq1{{,}}08\sqrt{{\dfrac{{E {indexed_kv}}}{{f_y}}}}\;\Longrightarrow\;{ratio_expr}\leq{bound_1_expr}\;\Longrightarrow\;{_num(ratio_value)}\leq{_num(limit_1)}"
         elif h / t <= 1.4 * factor:
             formula = r"0{,}65t^2\sqrt{k_v f_y E}"
-            subst = rf"0{{,}}65\cdot \left({_quantity(t, 'mm')}\right)^2\sqrt{{{_num(k)}\cdot {_quantity(fy, 'MPa')}\cdot {_quantity(e, 'MPa')}}}"
+            subst = rf"0{{,}}65\cdot \left({_quantity(t_cm, 'cm')}\right)^2\sqrt{{{_num(k)}\cdot {_quantity(fy_kn_cm2, 'kN/cm^2')}\cdot {_quantity(e_kn_cm2, 'kN/cm^2')}}}"
+            condition = rf"1{{,}}08\sqrt{{\dfrac{{E {indexed_kv}}}{{f_y}}}}<\dfrac{{h}}{{t}}\leq1{{,}}4\sqrt{{\dfrac{{E {indexed_kv}}}{{f_y}}}}\;\Longrightarrow\;{bound_1_expr}< {ratio_expr}\leq {bound_2_expr}\;\Longrightarrow\;{_num(limit_1)}<{_num(ratio_value)}\leq{_num(limit_2)}"
         else:
             formula = _fraction(r"0{,}905E k_v t^3", "h")
             subst = _fraction(
-                rf"0{{,}}905\cdot {_quantity(e, 'MPa')}\cdot {_num(k)}\cdot \left({_quantity(t, 'mm')}\right)^3",
-                _quantity(h, "mm"),
+                rf"0{{,}}905\cdot {_quantity(e_kn_cm2, 'kN/cm^2')}\cdot {_num(k)}\cdot \left({_quantity(t_cm, 'cm')}\right)^3",
+                _quantity(h_cm, "cm"),
             )
+            condition = rf"\dfrac{{h}}{{t}}>1{{,}}4\sqrt{{\dfrac{{E {indexed_kv}}}{{f_y}}}}\;\Longrightarrow\;{ratio_expr}>{bound_2_expr}\;\Longrightarrow\;{_num(ratio_value)}>{_num(limit_2)}"
+        selected_formula = formula.replace("k_v", indexed_kv)
+        yield (
+            f"Condição para resistência da chapa {i}",
+            rf"{condition}\;\Longrightarrow\;V_{{Rd,{i}}}=\dfrac{{{selected_formula}}}{{\gamma}}",
+            f"h/t = {h / t:.4g}; selecionada a expressão {formula}",
+        )
         symbol = rf"V_{{Rd,{i}}}"
         yield _step(
             f"Resistência ao cortante da chapa {i}",
             symbol,
-            _fraction(formula, r"\gamma\,10^3"),
+            _fraction(formula, r"\gamma"),
             rd,
             "kN",
-            _fraction(subst, r"1{,}1\cdot 10^3"),
+            _fraction(subst, r"1{,}1"),
             annotate_units=False,
         )
         symbols.append(symbol)
@@ -720,7 +743,7 @@ def _moment_shear(p, utilization):
         if pair["applies"] and pair["stiffened"]:
             formula, substitution = _fraction(rf"0{{,}}6{mr}+{vr}", r"1{,}3"), _fraction(rf"0{{,}}6{m}+{v}", r"1{,}3")
         elif pair["applies"]:
-            formula, substitution = rf"({mr})^2+({vr})^2", rf"({m})^2+({v})^2"
+            formula, substitution = rf"\left({mr}\right)^2+\left({vr}\right)^2", rf"\left({m}\right)^2+\left({v}\right)^2"
         else:
             yield from _input(f"Interação dispensada no eixo {axis.upper()}", symbol, 0.0, "")
             continue
@@ -772,6 +795,22 @@ def equations_for(key, item, resistance_key, profile_type=None):
         yield from _flexion(p, key[-1], resistance, profile_type)
     elif key.startswith("shear_"):
         yield from _shear(p, key[-1], resistance)
+    if key == "flexotracao" and utilization is None:
+        # Keep the memorial informative when no tensile axial force makes
+        # the interaction applicable to this load combination.
+        if p.get("N_sd") is not None:
+            yield from _input("Força axial de tração solicitante", r"N_{Sd}", p["N_sd"], "kN")
+        for axis in "yz":
+            moment_demand = p.get(f"M{axis}_sd")
+            if moment_demand is not None:
+                yield from _input(f"Momento solicitante em {axis}", rf"M_{{{axis},Sd}}", moment_demand, r"kN\,cm")
+        if p.get("N_sd") is not None and p["N_sd"] <= 0.001:
+            yield (
+                "Aplicabilidade da flexotração",
+                r"N_{Sd}=0\quad\Longrightarrow\quad\eta_{N+M}=\mathrm{N/A}",
+                "Sem força axial de tração nesta combinação, a verificação de flexotração não se aplica.",
+            )
+        return
     if utilization is None or not isfinite(utilization):
         return
     if demand is not None and resistance is not None:

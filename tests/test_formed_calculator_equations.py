@@ -236,9 +236,28 @@ def test_formed_shear_substitution_shows_units_for_each_dimensional_input():
     )
     shear_formula = next(expression for label, expression, _ in steps if label == "Resistência ao cortante da chapa 1")
 
-    assert r"\left(1\,\mathrm{mm}\right)^2" in shear_formula
-    assert r"5\cdot 250\,\mathrm{MPa}\cdot 200000\,\mathrm{MPa}" in shear_formula
+    assert r"\left(0{,}1\,\mathrm{cm}\right)^2" in shear_formula
+    assert r"5\cdot 2{,}5\,\mathrm{kN/cm^2}\cdot 2000\,\mathrm{kN/cm^2}" in shear_formula
     assert equation_svg(shear_formula)
+    condition = next(expression for label, expression, _ in steps if label == "Condição para resistência da chapa 1")
+    assert r"\dfrac{h}{t}" in condition
+    assert r"\Longrightarrow" in condition
+    assert r"0{,}65t^2\sqrt{k_{v,1} f_y E}" in condition
+    assert equation_svg(condition)
+
+
+def test_inapplicable_flexural_tension_memorial_shows_demands_and_reason():
+    steps = list(equations_for("flexotracao", {
+        "parameters": {"N_sd": 0.0, "My_sd": 2.0, "Mz_sd": 0.5},
+        "utilization": None,
+    }, None))
+
+    labels = [label for label, _, _ in steps]
+    assert "Força axial de tração solicitante" in labels
+    assert "Momento solicitante em y" in labels
+    assert "Momento solicitante em z" in labels
+    reason = next(expression for label, expression, _ in steps if label == "Aplicabilidade da flexotração")
+    assert equation_svg(reason)
 
 
 def test_distortional_reduction_of_one_renders_without_repeated_equalities():
