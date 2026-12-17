@@ -1,10 +1,11 @@
 import os
+from tempfile import TemporaryDirectory
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import pytest
 from PySide6.QtCore import QPoint, QSettings
-from PySide6.QtWidgets import QApplication, QListWidget
+from PySide6.QtWidgets import QApplication, QListWidget, QPushButton
 
 import osa.ui.main_window as main_window
 from osa.ui.dialogs import ProgramSettingsDialog
@@ -102,8 +103,98 @@ def test_plate_result_display_modes_are_staged_until_settings_close(isolated_win
         reopened.deleteLater()
 
 
+@pytest.mark.parametrize('settings_button', [None, 'saveMemorialSettings', 'cancelMemorialSettings'])
+def test_memorial_switch_generates_after_choice(isolated_window, monkeypatch, settings_button):
+    window = isolated_window
+    window.palette.toggle_group('Memorial', animate=False)
+    window._memorial_cover_settings['show_elu_section'] = False
+    events = []
+
+    def answer(dialog):
+        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+        events.append(buttons['Configurar'].objectName())
+        buttons['Configurar' if settings_button else 'Não'].click()
+        return dialog.result()
+
+    def edit(dialog):
+        events.append('settings')
+        dialog.limit_state_section_checks['ELU'].setChecked(True)
+        dialog.findChild(QPushButton, settings_button).click()
+        return dialog.result()
+
+    def generate():
+        events.append(('generate', window._memorial_cover_settings['show_elu_section']))
+
+    monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', answer)
+    monkeypatch.setattr(main_window.MemorialSettingsDialog, 'exec', edit)
+    monkeypatch.setattr(window, '_ensure_structure_report_preview', generate)
+    window.verification_mode_palette._buttons[2].click()
+    expected = ['primaryButton', 'settings'] if settings_button else ['primaryButton']
+    assert events == expected + [('generate', settings_button == 'saveMemorialSettings')]
+    assert window.view_stack.currentWidget() is window.structure_report_preview
+
+
+def test_cancel_memorial_restores_previous_workspace(isolated_window, monkeypatch):
+    window = isolated_window
+    window.palette.toggle_group('Memorial', animate=False)
+    model, calculator, memorial = window.verification_mode_palette._buttons
+    events = []
+
+    def cancel(dialog):
+        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+        buttons['Cancelar'].click()
+        events.append('cancel')
+        return dialog.result()
+
+    monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', cancel)
+    monkeypatch.setattr(window, 'open_memorial_settings', lambda: events.append('settings'))
+    monkeypatch.setattr(window, '_ensure_structure_report_preview', lambda: events.append('generate'))
+    for previous in (model, calculator):
+        previous.click()
+        workspace = window.view_stack.currentWidget()
+        if previous is calculator:
+            window.model._analysis_results_outdated = True
+        memorial.click()
+        assert previous.isChecked() and not memorial.isChecked()
+        assert window.view_stack.currentWidget() is workspace
+        assert not window._verification_memorial_mode
+    assert window.model._analysis_results_outdated
+    assert events == ['cancel', 'cancel']
+
+
+def test_memorial_switch_skips_question_for_cached_or_pending_preview(isolated_window, monkeypatch, tmp_path):
+    window = isolated_window
+    window.palette.toggle_group('Memorial', animate=False)
+    model, _, memorial = window.verification_mode_palette._buttons
+    events = []
+    monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', lambda self: events.append('ask') or self.GENERATE_DIRECTLY)
+    monkeypatch.setattr(window.structure_report_preview, 'load_pdf', lambda path: events.append(path))
+    directory = TemporaryDirectory(dir=tmp_path)
+    with directory as folder:
+        pdf = tmp_path / folder / 'Memorial-geral.pdf'
+        pdf.touch()
+        window._report_preview_temporary_directory = directory
+        window._report_preview_key = window._structure_report_preview_key()
+        memorial.click()
+        assert events == [str(pdf)]
+        model.click()
+        pdf.unlink()
+        window._report_preview_pending_key = window._structure_report_preview_key()
+        window._report_preview_thread = object()
+        try:
+            memorial.click()
+            assert events == [str(pdf)]
+        finally:
+            window._report_preview_thread = None
+        model.click()
+        monkeypatch.setattr(window, '_ensure_structure_report_preview', lambda: events.append('generate'))
+        memorial.click()
+        assert events == [str(pdf), 'ask', 'generate']
+
+
 def test_verification_workspaces_keep_the_shared_controls(isolated_window, monkeypatch):
     window = isolated_window
+    monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', lambda self: self.GENERATE_DIRECTLY)
     monkeypatch.setattr(window, '_ensure_structure_report_preview', lambda: None)
     window._set_model_display_name('Edifício de teste')
     window.palette.toggle_group('Memorial', animate=False)

@@ -96,6 +96,27 @@ def test_lipped_formed_members_expose_and_save_distortional_restraints():
     del app
 
 
+def test_circular_tubes_expose_manual_net_area_for_nbr8800_tension():
+    app = QApplication.instance() or QApplication([])
+    model = _model("Tubular Circular")
+    model.update_member_profile("B1", "Tubo Circular", {"D": 100.0, "t": 4.0})
+    window = _PanelContext(model)
+    panel = CalculationPropertiesPanel(window)
+    panel.configure_for(("B1",))
+
+    net_area = panel._formed_inputs["An0"]
+    assert net_area.isEnabled()
+    assert not net_area.parentWidget().parentWidget().isHidden()
+
+    net_area.setValue(800.0)
+    net_area.editingFinished.emit()
+    assert dict(model.bars["B1"].calculation_property_overrides)["An0"] == 800.0
+
+    panel.close()
+    window.close()
+    del app
+
+
 def test_calculation_properties_panel_uses_memorial_unbraced_lengths(monkeypatch):
     app = QApplication.instance() or QApplication([])
     window = _PanelContext(_model())

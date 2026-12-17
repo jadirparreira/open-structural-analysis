@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,6 +28,7 @@ class StructureReportPreview(QWidget):
 
     export_requested = Signal()
     document_ready = Signal()
+    position_changed = Signal(int, float)
     document_unavailable = Signal()
     document_failed = Signal(str)
 
@@ -76,6 +78,7 @@ class StructureReportPreview(QWidget):
         self._zoom_percent = 60
         self._last_layout_viewport_width = 0
         self._has_document = False
+        self._laying_out = False
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
         self._render_timer.setInterval(100)
@@ -136,7 +139,7 @@ class StructureReportPreview(QWidget):
 
     def _display_document(self) -> None:
         self.pages.setCurrentWidget(self.scroll_area)
-        self._build_page_placeholders()
+        self._build_page_placeholders(reset=True)
         self._update_visible_pages()
         self.export_button.setEnabled(True)
         self.document_ready.emit()
@@ -196,14 +199,30 @@ class StructureReportPreview(QWidget):
             if widget is not None:
                 widget.deleteLater()
 
-    def _build_page_placeholders(self) -> None:
+    def reading_position(self) -> tuple[int, float]:
+        """PDF page and vertical offset in points at the top of the viewport."""
+        if not self._page_frames:
+            return 0, 0.0
+        bar = self.scroll_area.verticalScrollBar()
+        top = bar.value()
+        index = bisect_right(self._page_frames, top, key=lambda frame: frame.y() + frame.height())
+        if bar.maximum() and top == bar.maximum():
+            index = len(self._page_frames) - 1
+        index = min(index, len(self._page_frames) - 1)
+        page = self._pdf_page_indices[index]
+        offset = max(0, top - self._page_frames[index].y() - 1)
+        return page, offset * self.pdf_document.pagePointSize(page).height() / self._page_sizes[index].height()
+
+    def _build_page_placeholders(self, *, reset: bool = False) -> None:
         if not self._has_document or self.pdf_document.status() != QPdfDocument.Status.Ready:
             return
         viewport_width = self.scroll_area.viewport().width()
         available_width = max(5, viewport_width - 48)
         page_width = max(3, round(available_width * self._zoom_percent / 100))
         self._last_layout_viewport_width = viewport_width
-        previous_scroll = self.scroll_area.verticalScrollBar().value()
+        bar = self.scroll_area.verticalScrollBar()
+        anchor = self.reading_position() if not reset and bar.value() else None
+        self._laying_out = True
         self._clear_pages()
         for index in range(self.pdf_document.pageCount()):
             point_size = self.pdf_document.pagePointSize(index)
@@ -225,15 +244,22 @@ class StructureReportPreview(QWidget):
             image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             image_label.setGeometry(1, 1, image_size.width(), image_size.height())
             self.page_layout.addWidget(holder, 0, Qt.AlignmentFlag.AlignHCenter)
+            holder.show()
             self._page_frames.append(holder)
             self._page_labels.append(image_label)
             self._page_sizes.append(image_size)
             self._pdf_page_indices.append(index)
             self._page_requested.append(False)
         self.page_layout.addStretch(1)
+        # Resolve the new scroll range before restoring the PDF location.
+        self.page_container.setMinimumHeight(self.page_layout.minimumSize().height())
         self.page_layout.activate()
-        self.page_container.adjustSize()
-        self.scroll_area.verticalScrollBar().setValue(previous_scroll)
+        if anchor is None:
+            bar.setValue(0)
+        else:
+            self.go_to_location(anchor[0], QPointF(0, anchor[1]))
+        self._laying_out = False
+        self.position_changed.emit(*self.reading_position())
 
     def _refresh_preview_layout(self) -> None:
         if not self._has_document:
@@ -252,7 +278,8 @@ class StructureReportPreview(QWidget):
         return super().eventFilter(watched, event)
 
     def _schedule_visible_pages(self, _value: int) -> None:
-        if self._has_document:
+        if self._has_document and not self._laying_out:
+            self.position_changed.emit(*self.reading_position())
             self._render_timer.start()
 
     def _update_visible_pages(self) -> None:
@@ -280,7 +307,7 @@ class StructureReportPreview(QWidget):
             if bottom < visible_top or top > visible_bottom or self._page_requested[index]:
                 continue
             self._page_requested[index] = True
-            request_id = self.page_renderer.requestPage(index, self._page_sizes[index])
+            request_id = self.page_renderer.requestPage(self._pdf_page_indices[index], self._page_sizes[index])
             self._render_requests[request_id] = (index, generation)
 
     def _page_rendered(self, page_number, image_size, image, _options, request_id) -> None:
@@ -289,7 +316,7 @@ class StructureReportPreview(QWidget):
         if pending is None:
             return
         index, generation = pending
-        if generation != self._page_render_generation or page_number != index:
+        if generation != self._page_render_generation or page_number != self._pdf_page_indices[index]:
             return
         if image.isNull() or index >= len(self._page_labels):
             return

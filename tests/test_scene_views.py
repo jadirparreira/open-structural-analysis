@@ -241,12 +241,19 @@ def test_executive_geometry_renders_all_camera_directions(qt_app, tmp_path, dire
 
     model = _model()
     _add_plate(model)
+    model.add_node("Ntop", 0, 0, 4)
+    model.add_bar("Btop", "N1", "Ntop")
+    model.update_bar_section("Btop", "Barra Retangular")
+    model.update_member_profile("Btop", "100 x 200", {"b": 100, "h": 200})
     destination = tmp_path / f"{direction}.png"
     render_executive_model_image(model, direction, destination)
     with Image.open(destination) as image:
         pixels = np.asarray(image.convert("RGB"))
     assert pixels.shape[:2] == (1000, 1500)
-    assert np.count_nonzero(np.min(pixels, axis=2) < 220) > 100
+    visible = np.min(pixels, axis=2) < 220
+    assert visible.sum() > 100
+    assert not visible[:10].any() and not visible[-10:].any()
+    assert not visible[:, :10].any() and not visible[:, -10:].any()
 
 
 def test_each_visibility_view_has_its_own_geometry_options(tmp_path, monkeypatch):
@@ -435,3 +442,102 @@ def test_scene_switch_keeps_incremental_edits_to_the_complete_batch(qt_app, monk
             np.testing.assert_array_equal(scene._member_batch.lines.cell_data["rgb"][0], (255, 0, 0))
     finally:
         scene.close()
+
+
+@pytest.mark.parametrize("section, dimension", [
+    ("Tubular Quadrado", "b"),
+    ("Tubular Retangular", "b"),
+    ("Tubular Circular", "D"),
+])
+def test_executive_profile_lines(qt_app, tmp_path, section, dimension):
+    from PIL import Image
+    from osa.reports.figures import render_executive_model_image
+
+    model = StructuralModel()
+    model.add_node("A", 0, 0, 0)
+    model.add_node("B", 0, 0, 1)
+    model.add_bar("B1", "A", "B")
+    model.update_bar_section("B1", section)
+    geometry = {dimension: 200, "t": 10}
+    if section == "Tubular Retangular":
+        geometry["h"] = 250
+    model.update_member_profile("B1", "Perfil", geometry)
+    path = tmp_path / "executivo.png"
+    render_executive_model_image(model, "SOUTH", path)
+    with Image.open(path) as image:
+        pixels = np.asarray(image.convert("RGB"))
+    # Sample across the shaft, away from the end faces. A circular tube has
+    # two silhouette lines. Rounded boxes also have two inner tangent lines.
+    row = pixels[image.height // 2, :, 0].astype(float)
+    dark = np.flatnonzero(row < row[len(row) // 2] * 0.9)
+    assert dark.size
+    strokes = np.split(dark, np.flatnonzero(np.diff(dark) > 1) + 1)
+    assert len(strokes) == (2 if dimension == "D" else 4)
+
+
+@pytest.mark.parametrize("view_name", ["iso_se", "front", "top"])
+def test_analytical_report_draws_scene_supports_and_end_symbols(tmp_path, monkeypatch, view_name):
+    from matplotlib.collections import LineCollection, PolyCollection
+    from matplotlib.offsetbox import AnnotationBbox
+    from osa.rendering.batched_renderer import BatchedNodeRenderer
+    from osa.reports import figures
+
+    model = _model()
+    model.update_node_supports("N1", (True,) * 6)
+    model.update_node_supports("N3", (True,) * 3 + (False,) * 3)
+    model.update_member_rotation("B1", 30)
+    model.update_member_releases("B1", tuple(i in (0, 9) for i in range(12)))
+    model.update_member_rotation_flexibility_percent("B2", (0, 0, 25, 25, 0, 0))
+    view = figures.VIEWS[view_name]
+    figure = figures._figure(0.6)
+    monkeypatch.setattr(figures, "_figure", lambda *_: figure)
+    figures.render_model_view(
+        model, tmp_path / "modelo.pdf", view=view, model_mode="analytic",
+        cover_rendering=True, show_global_axes=False,
+    )
+    axes = figure.axes[0]
+    supports = [item for item in axes.collections if isinstance(item, PolyCollection)]
+    mesh = BatchedNodeRenderer(glyphs=True).build_supports(model, 0.05)
+    visible = np.vstack([path.vertices for item in supports for path in item.get_paths()])
+    expected = view.project(mesh.points)
+    np.testing.assert_allclose(visible.min(axis=0), expected.min(axis=0), atol=1e-6)
+    np.testing.assert_allclose(visible.max(axis=0), expected.max(axis=0), atol=1e-6)
+    lines = [item for item in axes.collections if isinstance(item, LineCollection)]
+    strokes = [stroke for item in lines[1:] for stroke in item.get_segments()]
+    assert sorted(len(stroke) for stroke in strokes) == [2, 2, 40]
+    assert sum(isinstance(item, AnnotationBbox) for item in axes.artists) == 2
+
+
+@pytest.mark.parametrize("camera, visible", [("front", False), ("north", True)])
+def test_analytical_symbols_behind_plate_follow_camera(tmp_path, monkeypatch, camera, visible):
+    from matplotlib.collections import LineCollection, PolyCollection
+    from matplotlib.offsetbox import AnnotationBbox
+    from osa.reports import figures
+
+    model = _model()
+    model.update_node_supports("N1", (True,) * 6)
+    model.update_member_releases("B1", tuple(i == 8 for i in range(12)))
+    model.update_member_rotation_flexibility_percent("B2", (0, 0, 0, 25, 0, 0))
+    model.add_plate(((-0.5, -1, -0.5), (2.5, -1, -0.5), (2.5, -1, 0.5), (-0.5, -1, 0.5)))
+    figure = figures._figure(0.6)
+    monkeypatch.setattr(figures, "_figure", lambda *_: figure)
+    figures.render_model_view(model, tmp_path / "vista.pdf", view=figures.VIEWS[camera],
+                              cover_rendering=True, show_global_axes=False)
+    axes = figure.axes[0]
+    assert any(isinstance(c, PolyCollection) for c in axes.collections) == visible
+    assert any(isinstance(c, LineCollection) and c.get_zorder() == 5 for c in axes.collections) == visible
+    assert any(isinstance(a, AnnotationBbox) for a in axes.artists) == visible
+
+
+def test_sloped_bar_only_clips_symbols_on_nearer_side():
+    from osa.reports.figures import VIEWS, _figure, _setup_axes
+    from osa.reports.symbol_visibility import SymbolVisibility
+
+    view = VIEWS["front"]
+    line = np.array([[-1., -1., 0.], [1., 1., 0.]])
+    axes = _setup_axes(_figure(0.5), view.project(line), colorbar=False)
+    visibility = SymbolVisibility(axes, view, [("B", line, None)], [])
+    mask = visibility.clip(np.array([[-0.8, -0.2], [0.8, 0.2]]), np.zeros(2), 0.5)
+    assert not mask.contains_point((-0.5, 0.0))
+    assert mask.contains_point((-0.5, 0.1))
+    assert mask.contains_point((0.5, 0.0))

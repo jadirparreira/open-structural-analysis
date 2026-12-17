@@ -47,6 +47,7 @@ from .dialogs import (
     ComponentDetailsDialog,
     ErrorDialog,
     MemberSnapSplitDialog,
+    MemorialGenerationDialog,
     MemorialSettingsDialog,
     PlateClosureDialog,
     ProgramSettingsDialog,
@@ -1022,7 +1023,25 @@ class MainWindow(QMainWindow):
         """Keep the verification shell available around each workspace."""
         if mode not in {"model", "calculator", "memorial"}:
             raise ValueError(f"Modo de verificação inválido: {mode}")
-        if self._verification_calculator_mode and mode != "calculator":
+        leaving_calculator = self._verification_calculator_mode and mode != "calculator"
+        if (mode == "memorial" and not self._verification_memorial_mode
+                and self.view_stack.currentWidget() is not self.home):
+            stale = leaving_calculator and getattr(self.model, "_analysis_results_outdated", False)
+            key = self._structure_report_preview_key(ignore_results=stale)
+            generating = self._report_preview_thread is not None and self._report_preview_pending_key == key
+            if not generating and self._cached_memorial_pdf(key) is None:
+                dialog = MemorialGenerationDialog(self)
+                dialog.move(self.geometry().center() - dialog.rect().center())
+                choice = dialog.exec()
+                dialog.deleteLater()
+                if choice == QDialog.DialogCode.Rejected:
+                    self.verification_mode_palette.set_mode("calculator" if leaving_calculator else "model")
+                    return
+                if choice == QDialog.DialogCode.Accepted:
+                    # Keep the previous mode until settings close so saving cannot
+                    # start a second preview. Cancel also continues with saved settings.
+                    self.open_memorial_settings()
+        if leaving_calculator:
             self._discard_calculator_stale_analysis()
         self._verification_memorial_mode = mode == "memorial"
         self._verification_calculator_mode = mode == "calculator"
@@ -1100,14 +1119,14 @@ class MainWindow(QMainWindow):
         self.history.append(f"Memorial geral exportado: {escape(str(destination))}")
         DetailingExportSuccessDialog(self, "Memorial exportado com sucesso").exec()
 
-    def _structure_report_preview_key(self) -> tuple:
+    def _structure_report_preview_key(self, *, ignore_results: bool = False) -> tuple:
         return (
             id(self.model),
             self.model.revision,
             self.model.view_revision,
             self.model.calculation_properties_revision,
-            tuple(id(result) for result in getattr(self.model, "analysis_results", ())),
-            tuple(id(result) for result in getattr(self.model, "verification_results", ())),
+            () if ignore_results else tuple(id(result) for result in getattr(self.model, "analysis_results", ())),
+            () if ignore_results else tuple((name, id(result)) for name, result in self.model.verification_results.items()),
             self.current_path.name if self.current_path else "",
             tuple(sorted(self._memorial_cover_settings.items())),
             self.model.selected_action_group,
@@ -1116,15 +1135,18 @@ class MainWindow(QMainWindow):
                   for field in ("work", "client", "address", "responsible", "crea", "crea_state")),
         )
 
+    def _cached_memorial_pdf(self, key: tuple) -> Path | None:
+        directory = self._report_preview_temporary_directory
+        if key != self._report_preview_key or directory is None:
+            return None
+        pdf = Path(directory.name) / "Memorial-geral.pdf"
+        return pdf if pdf.is_file() else None
+
     def _ensure_structure_report_preview(self) -> None:
         key = self._structure_report_preview_key()
-        if (
-            key == self._report_preview_key
-            and self._report_preview_temporary_directory is not None
-        ):
-            self.structure_report_preview.load_pdf(
-                f"{self._report_preview_temporary_directory.name}/Memorial-geral.pdf"
-            )
+        cached = self._cached_memorial_pdf(key)
+        if cached is not None:
+            self.structure_report_preview.load_pdf(str(cached))
             return
         if self._report_preview_thread is not None:
             return

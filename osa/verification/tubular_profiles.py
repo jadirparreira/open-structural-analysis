@@ -12,6 +12,7 @@ from math import inf, isfinite, pi, sqrt
 
 from osa.sections import calculate_section_properties
 from osa.verification.calculation_properties import calculation_property
+from osa.verification.cold_formed_tension import tension_resistance
 from osa.verification.restraints import restraint_lengths
 
 FAMILIES = frozenset({"Tubular Circular", "Tubular Quadrado", "Tubular Retangular"})
@@ -23,24 +24,21 @@ MIN_MOMENT_KN_M = 0.001
 MIN_SHEAR_KN = 0.001
 MIN_TORQUE_KN_M = 0.001
 
-CHECK_KEYS = (
-    "axial_tension", "axial_compression", "slenderness", "width_thickness",
-    "flexion_y", "flexion_z", "shear_y", "shear_z", "moment_shear",
-    "flexao_obliqua", "flexotracao", "flexocompressao", "torsion",
-    "torsion_interaction",
+MEMORIAL_KEYS = (
+    "axial_tension", "axial_compression", "flexion_y", "flexion_z", "torsion",
+    "shear_y", "shear_z", "flexao_obliqua", "flexotracao", "flexocompressao",
+    "moment_shear", "torsion_interaction",
 )
-SUPPLEMENTAL_CHECKS = frozenset({"slenderness"})
+CHECK_KEYS = MEMORIAL_KEYS
 
 RULES = {
     "axial_tension": ("Tração axial", "9.6"),
     "axial_compression": ("Compressão axial", "9.7"),
-    "slenderness": ("Limitação do índice de esbeltez", "9.7.4"),
-    "width_thickness": ("Relação largura/espessura", "9.1.2"),
     "flexion_y": ("Flexão em y", "9.8.2"),
     "flexion_z": ("Flexão em z", "9.8.2"),
     "shear_y": ("Cortante em y", "9.8.3"),
     "shear_z": ("Cortante em z", "9.8.3"),
-    "moment_shear": ("Momento e cortante", "9.8.4"),
+    "moment_shear": ("Cortantes simultâneos", "9.8.3"),
     "flexao_obliqua": ("Flexão oblíqua", "9.9"),
     "flexotracao": ("Flexotração", "9.9"),
     "flexocompressao": ("Flexocompressão", "9.9"),
@@ -50,13 +48,11 @@ RULES = {
 CIRCULAR_RULES = {
     "axial_tension": ("Tração axial", "5.2"),
     "axial_compression": ("Compressão axial", "5.3.2–5.3.4.3"),
-    "slenderness": ("Índice de esbeltez recomendado", "5.3.7.1–5.3.7.2"),
-    "width_thickness": ("Relação D/t", "5.3.4.3; Anexo D, D.2.6"),
     "flexion_y": ("Flexão em y", "5.4.2; Anexo D, D.2.6"),
     "flexion_z": ("Flexão em z", "5.4.2; Anexo D, D.2.6"),
     "shear_y": ("Cortante em y", "5.4.3.6"),
     "shear_z": ("Cortante em z", "5.4.3.6"),
-    "moment_shear": ("Momento e cortante", "5.5.1.3"),
+    "moment_shear": ("Cortantes simultâneos", "5.5.1.3; 5.5.2.3-b/d"),
     "flexao_obliqua": ("Flexão oblíqua", "5.5.1.2"),
     "flexotracao": ("Flexotração", "5.5.1.2"),
     "flexocompressao": ("Flexocompressão", "5.5.1.2"),
@@ -178,7 +174,7 @@ def _base(element, model, results):
 
 
 def _euler_values(section, e, g, lengths_cm):
-    ly, lz, lt, _lb = lengths_cm
+    ly, lz, _lt, _lb = lengths_cm
     ney = pi**2 * e * section["Iy_cm4"] / ly**2
     nez = pi**2 * e * section["Iz_cm4"] / lz**2
     # Cw is zero for the circular tube model and omitted for the closed
@@ -187,16 +183,29 @@ def _euler_values(section, e, g, lengths_cm):
     return ney, nez, net, min(ney, nez, net)
 
 
+def _compression_reduction(lambda0):
+    return 0.658 ** lambda0**2 if lambda0 <= 1.5 else 0.877 / lambda0**2
+
+
 def _rect_local_k(eta):
     if not 0.1 <= eta <= 1.0:
         raise ValueError("a relação entre as partes planas do tubo deve estar entre 0,1 e 1,0")
+    # NBR 14762:2010, Table 9, case d, closed rectangular tube with a
+    # continuous longitudinal seam. Used for the compression MSE route.
     return 6.6 - 5.8 * eta + 8.6 * eta**2 - 5.4 * eta**3
+
+
+def _rect_bending_local_k(eta):
+    if not 0.1 <= eta <= 1.0:
+        raise ValueError("a relação entre as partes planas do tubo deve estar entre 0,1 e 1,0")
+    # NBR 14762:2010, Table 12, case c, for bending about the major axis.
+    return 14.5 + 178.0 * eta - 602.0 * eta**2 + 649.0 * eta**3 - 234.0 * eta**4
 
 
 def _compression_capacity(section, family, e, g, nu, fy, lengths_cm, euler):
     area = section["Ag_cm2"]
     lambda0 = sqrt(max(0.0, area * fy / euler))
-    chi = 0.658 ** lambda0**2 if lambda0 <= 1.5 else 0.877 / lambda0**2
+    chi = _compression_reduction(lambda0)
     if family == "Tubular Circular":
         diameter, thickness = section["D_mm"], section["t_mm"]
         ratio = diameter / thickness
@@ -209,7 +218,8 @@ def _compression_capacity(section, family, e, g, nu, fy, lengths_cm, euler):
             ) * area
         gamma, clause = GAMMA_A1, "NBR 8800:2024, 5.3.2–5.3.4.3"
         local_data = {
-            "D_t": ratio, "D_t_limit": limit,
+            "D_t": ratio, "D_t_elastic_limit": 0.11 * e / fy,
+            "D_t_limit": limit,
             "applicable": ratio <= limit,
         }
     else:
@@ -265,11 +275,10 @@ def _rect_bending_capacities(section, e, g, nu, fy, lengths_cm, cbs):
         ("y", section["Wy_cm3"], n_ltb_z, cbs[0]),
         ("z", section["Wz_cm3"], n_ltb_y, cbs[1]),
     ):
-        # NBR 14762:2010, Table 12, case c gives kℓ for bending about the
-        # major axis. For minor-axis bending use kℓ=4, the conservative
-        # simply-supported AA plate value, instead of extending case c beyond
-        # its stated scope.
-        k_local = _rect_local_k(eta) if axis == major_axis else 4.0
+        # Table 12, case c applies to bending about the major axis. For
+        # minor-axis bending use kℓ=4, the conservative simply-supported AA
+        # plate value, without extending case c beyond its stated scope.
+        k_local = _rect_bending_local_k(eta) if axis == major_axis else 4.0
         m_local = (
             k_local * pi**2 * e * w
             / (12.0 * (1.0 - nu**2) * (largest_flat / thickness) ** 2)
@@ -334,7 +343,9 @@ def _circular_bending_capacity(section, e, fy):
         branch = "parede esbelta"
     return mn / GAMMA_A1, {
         "D_t": ratio, "lambda_p": lambda_p, "lambda_r": lambda_r,
-        "Mpl_kn_cm": mpl, "W_cm3": w, "Mn_kn_cm": mn,
+        "E_kn_cm2": e, "fy_kn_cm2": fy,
+        "Mpl_kn_cm": mpl, "Zp_cm3": section["Zp_cm3"],
+        "W_cm3": w, "Mn_kn_cm": mn,
         "MRd_kn_cm": mn / GAMMA_A1, "gamma_a1": GAMMA_A1,
         "branch": branch, "clause": "NBR 8800:2024, Anexo D, D.2.6",
     }
@@ -365,15 +376,26 @@ def _circular_shear_capacity(section, e, fy, length_cm):
     diameter, thickness = section["D_mm"] / 10.0, section["t_mm"] / 10.0
     ratio = diameter / thickness
     lv = max(length_cm, 1e-9)
-    tau_1 = min(
-        1.60 * e / sqrt((lv / diameter) * ratio**1.25),
-        0.60 * fy,
-    )
-    tau_2 = min(0.78 * e / ratio**1.5, 0.60 * fy)
+    tau_1_elastic = 1.60 * e / sqrt((lv / diameter) * ratio**1.25)
+    tau_2_elastic = 0.78 * e / ratio**1.5
+    tau_1 = min(tau_1_elastic, 0.60 * fy)
+    tau_2 = min(tau_2_elastic, 0.60 * fy)
     tau_cr = max(tau_1, tau_2)
+    tau_e = max(tau_1_elastic, tau_2_elastic)
+    lambda0_shear = sqrt(0.60 * fy / tau_e)
+    chi_shear = _compression_reduction(lambda0_shear)
+    tau_yield_rd = 0.60 * fy / GAMMA_A1
+    tau_stability_rd = 0.60 * chi_shear * fy / GAMMA_A1
     capacity = 0.5 * tau_cr * section["Ag_cm2"] / GAMMA_A1
     return capacity, {
         "D_cm": diameter, "t_cm": thickness, "Lv_cm": lv,
+        "E_kn_cm2": e, "fy_kn_cm2": fy, "D_t": ratio,
+        "tau_1_elastic_kn_cm2": tau_1_elastic,
+        "tau_2_elastic_kn_cm2": tau_2_elastic,
+        "tau_e_kn_cm2": tau_e, "lambda0_shear": lambda0_shear,
+        "chi_shear": chi_shear,
+        "tau_yield_rd_kn_cm2": tau_yield_rd,
+        "tau_stability_rd_kn_cm2": tau_stability_rd,
         "tau_cr_kn_cm2": tau_cr, "tau_1_kn_cm2": tau_1,
         "tau_2_kn_cm2": tau_2, "Ag_cm2": section["Ag_cm2"],
         "V_Rd_kn": capacity, "gamma_a1": GAMMA_A1,
@@ -396,6 +418,7 @@ def _torsion_capacity(section, family, e, fy, length_cm):
             "T_branch_1_kn_cm": torsion_1 / GAMMA_A1,
             "T_branch_2_kn_cm": torsion_2 / GAMMA_A1,
             "D_t": ratio, "L_cm": length_cm,
+            "E_kn_cm2": e, "fy_kn_cm2": fy,
             "clause": "NBR 8800:2024, 5.5.2.1.2",
         }
 
@@ -470,15 +493,81 @@ def _not_checked(detail):
             for key in CHECK_KEYS}
 
 
+def _no_simultaneous_shear():
+    return {"status": "not_applicable", "utilization": None,
+            "detail": "Não houve cortantes simultâneos nos dois eixos."}
+
+
+def _calculator_summary(checks, family):
+    """Use the calculator's order for ties and its labels for all model views."""
+    rules = CIRCULAR_RULES if family == "Tubular Circular" else RULES
+    visible = {key: checks[key] for key in MEMORIAL_KEYS}
+    for key, item in visible.items():
+        if item.get("status") in {"APROVADO", "REPROVADO"}:  # Stored interactions
+            item["status"] = "checked"
+        if item.get("status") == "checked":
+            item["critical_check"] = rules[key][0]
+    controlling = max(
+        (item for item in visible.values()
+         if item.get("status") == "checked" and item.get("utilization") is not None),
+        key=lambda item: item["utilization"], default=None,
+    )
+    pending = [item for item in visible.values() if item.get("status") == "not_checked"]
+    summary = dict(controlling or {})
+    if pending and (not controlling or controlling["utilization"] <= 1.0):
+        summary.update(status="not_checked", detail="; ".join(item.get("detail", "") for item in pending))
+        summary.setdefault("utilization", None)
+    elif not controlling:
+        summary.update(status="checked", utilization=0.0,
+                       detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.")
+    summary["checks"] = visible
+    return summary
+
+
+def restore_tube_summary(summary):
+    """Rebuild legacy tube summaries from saved checks without rerunning analysis."""
+    family = (summary.get("section_parameters") or {}).get("family")
+    if family not in FAMILIES:
+        return
+    for individual in (summary.get("individual_results") or {}).values():
+        restore_tube_summary(individual)
+    checks = summary.get("checks") or {}
+    if "width_thickness" not in checks or not all(key in checks for key in MEMORIAL_KEYS):
+        return
+    if family in RECTANGULAR_FAMILIES:
+        if "simultaneous_shear" in summary:
+            checks["moment_shear"] = summary.pop("simultaneous_shear") or _no_simultaneous_shear()
+        else:
+            checks["moment_shear"] = {
+                "status": "not_checked", "utilization": None,
+                "detail": "Verifique o perfil para atualizar os cortantes simultâneos.",
+            }
+    metadata = {key: summary[key] for key in (
+        "first_combination", "standard", "notes", "scope_warnings", "torsion_summary",
+        "lengths_m", "section_parameters", "material_parameters", "individual_results",
+    ) if key in summary}
+    summary.clear()
+    summary.update(metadata, **_calculator_summary(checks, family))
+
+
 def verify_tubular(element, model, results=None):
     """Run the selected standard's member checks for one tube/group."""
     results = tuple(results if results is not None else getattr(model, "analysis_results", ()))
     try:
-        members, section, e, g, nu, fy, fu, restraints, lengths_cm, cbs = _base(
+        members, section, e, g, nu, fy, fu, _restraints, lengths_cm, cbs = _base(
             element, model, results,
         )
         family = section["family"]
-        ney, nez, net, euler = _euler_values(section, e, g, lengths_cm)
+        check_net_rupture = True
+        net_area_override = (
+            calculation_property(model, element, "An0", None)
+            if check_net_rupture else None
+        )
+        tension_ct = (
+            calculation_property(model, element, "Ct", 1.0)
+            if family == "Tubular Circular" else 1.0
+        )
+        _, _, _, euler = _euler_values(section, e, g, lengths_cm)
         compression_error = None
         try:
             compression_rd, compression_parameters = _compression_capacity(
@@ -487,7 +576,18 @@ def verify_tubular(element, model, results=None):
         except ValueError as error:
             compression_error = str(error)
             compression_rd, compression_parameters = None, {"clause": compression_error}
-        tension_rd = section["Ag_cm2"] * fy / GAMMA_A1
+        tension_area_net = (
+            float(net_area_override) / 100.0
+            if net_area_override is not None else section["Ag_cm2"]
+        )
+        tension_area_effective = tension_area_net * tension_ct
+        tension_capacity = tension_resistance(
+            section["Ag_cm2"] * 100.0, tension_area_effective * 100.0,
+            fy * 10.0, fu * 10.0,
+        )
+        tension_gross_rd = tension_capacity.gross_yield_kn
+        tension_net_rd = tension_capacity.net_fracture_kn
+        tension_rd = min(tension_gross_rd, tension_net_rd)
         bending_error = None
         if family == "Tubular Circular":
             bending_rd, bending_parameters = _circular_bending_capacity(section, e, fy)
@@ -540,7 +640,10 @@ def verify_tubular(element, model, results=None):
             else "NBR 14762:2010 e NBR 8800:2024"
         )
         notes = [
-            "A resistência à tração considera o escoamento da seção bruta; ruptura da seção líquida e ligação não verificadas.",
+            ("Tração: considerados escoamento da seção bruta e ruptura da seção líquida fora da ligação; "
+             "An0 usa o parâmetro de cálculo ou, quando vazio, Ag. Ruptura efetiva na ligação não verificada."
+             if family in RECTANGULAR_FAMILIES else
+             f"Tração conforme NBR 8800:2024, 5.2, com Ae=Ct·An0, An0=Ag quando não informado e Ct={tension_ct:.3g}; ruptura efetiva na ligação não verificada."),
             "A resistência à torção e sua interação seguem ABNT NBR 8800:2024; ligações permanecem fora do escopo.",
         ]
         if family in RECTANGULAR_FAMILIES:
@@ -557,22 +660,19 @@ def verify_tubular(element, model, results=None):
         checks = {}
         tension_candidates, compression_candidates = [], []
         my_candidates, mz_candidates, vy_candidates, vz_candidates = [], [], [], []
-        shear_interactions, biaxial, flexotension, flexocompression = [], [], [], []
+        biaxial, flexotension, flexocompression = [], [], []
         torsion_candidates, torsion_interactions = [], []
+        peak_torque = None
         circular_biaxial_shear = []
-        slenderness_candidates = []
+        simultaneous_shear = None
+        first_combination = None
         compression_demand_outside_domain = False
         bending_demand_outside_domain = False
         torsion_demand_outside_domain = False
-        max_flat_ratio = None
-        if family in RECTANGULAR_FAMILIES or family == "Tubular Circular":
-            max_flat_ratio = max(
-                section["flat_b_mm"] / section["t_mm"],
-                section["flat_h_mm"] / section["t_mm"],
-            ) if family in RECTANGULAR_FAMILIES else None
-            slenderness_limit = 200.0
-        else:
-            slenderness_limit = None
+        max_flat_ratio = max(
+            section["flat_b_mm"] / section["t_mm"],
+            section["flat_h_mm"] / section["t_mm"],
+        ) if family in RECTANGULAR_FAMILIES else None
         compression_outside_domain = (
             compression_rd is None or not compression_parameters.get("applicable", True)
         )
@@ -583,12 +683,16 @@ def verify_tubular(element, model, results=None):
         )
 
         for combination, member, sample in _sample_rows(results, members):
+            if first_combination is None:
+                first_combination = combination
             axial = float(sample.get("axial", 0.0))
             moment_y = abs(float(sample.get("moment_y", 0.0))) * 100.0
             moment_z = abs(float(sample.get("moment_z", 0.0))) * 100.0
             shear_y = abs(float(sample.get("shear_y", 0.0)))
             shear_z = abs(float(sample.get("shear_z", 0.0)))
             torque = abs(float(sample.get("torque", 0.0))) * 100.0
+            if peak_torque is None or torque > peak_torque[0]:
+                peak_torque = (torque, combination, member.name)
 
             if axial <= -MIN_FORCE_KN:
                 tension_candidates.append(_candidate(combination, member, axial, tension_rd))
@@ -597,17 +701,6 @@ def verify_tubular(element, model, results=None):
                     compression_demand_outside_domain = True
                 else:
                     compression_candidates.append(_candidate(combination, member, axial, compression_rd))
-                if slenderness_limit:
-                    lambda_y = lengths_cm[0] / section["ry_cm"]
-                    lambda_z = lengths_cm[1] / section["rz_cm"]
-                    lambda_max = max(lambda_y, lambda_z)
-                    slenderness_candidates.append({
-                        "combination": combination, "member": member.name,
-                        "utilization": lambda_max / slenderness_limit,
-                        "lambda_y": lambda_y, "lambda_z": lambda_z,
-                        "lambda_max": lambda_max, "limit": slenderness_limit,
-                        "status": "APROVADO" if lambda_max <= slenderness_limit else "REPROVADO",
-                    })
 
             if moment_y >= MIN_MOMENT_KN_M * 100.0 and not bending_outside_domain:
                 my_candidates.append(_candidate(combination, member, moment_y, my_rd))
@@ -623,6 +716,12 @@ def verify_tubular(element, model, results=None):
                 if shear_y >= MIN_SHEAR_KN and shear_z >= MIN_SHEAR_KN:
                     circular_biaxial_shear.append({
                         "combination": combination, "member": member.name,
+                        "V_y_sd_kn": shear_y, "V_z_sd_kn": shear_z,
+                        "tau_sd_kn_cm2": 2.0 * sqrt(shear_y**2 + shear_z**2) / section["Ag_cm2"],
+                        "torsion_ratio": (
+                            inf if torque >= MIN_TORQUE_KN_M * 100.0 and torsion_rd is None else
+                            torque / torsion_rd if torsion_rd else 0.0
+                        ),
                     })
             else:
                 if shear_y >= MIN_SHEAR_KN:
@@ -637,11 +736,24 @@ def verify_tubular(element, model, results=None):
             shear_y_ratio = shear_y / shear_y_rd_value if shear_y_rd_value else 0.0
             shear_z_ratio = shear_z / shear_z_rd_value if shear_z_rd_value else 0.0
 
+            # Use both shear components from the same station and combination.
+            if family in RECTANGULAR_FAMILIES and min(shear_y, shear_z) >= MIN_SHEAR_KN:
+                peak = max(shear_y_ratio, shear_z_ratio)
+                if simultaneous_shear is None or peak > simultaneous_shear["utilization"]:
+                    simultaneous_shear = {
+                        "status": "checked", "critical_combination": combination,
+                        "critical_member": member.name, "utilization": peak,
+                        "parameters": {"V_y_sd_kn": shear_y, "V_z_sd_kn": shear_z,
+                                       "V_y_rd_kn": shear_y_rd, "V_z_rd_kn": shear_z_rd,
+                                       "x": sample.get("x")},
+                    }
+
             if (not bending_outside_domain and moment_y >= MIN_MOMENT_KN_M * 100.0
                     and moment_z >= MIN_MOMENT_KN_M * 100.0):
                 biaxial.append({
                     "combination": combination, "member": member.name,
                     "applied_my_kn_cm": moment_y, "applied_mz_kn_cm": moment_z,
+                    "my_rd_kn_cm": my_rd, "mz_rd_kn_cm": mz_rd,
                     "ratio_y": moment_y_ratio, "ratio_z": moment_z_ratio,
                     "utilization": moment_y_ratio + moment_z_ratio,
                     "status": "APROVADO" if moment_y_ratio + moment_z_ratio <= 1.0 else "REPROVADO",
@@ -661,6 +773,9 @@ def verify_tubular(element, model, results=None):
                     flexotension.append({
                         "combination": combination, "member": member.name,
                         "utilization": ratio, "axial_ratio": axial_ratio,
+                        "axial_sd_kn": abs(axial), "axial_rd_kn": tension_rd,
+                        "applied_my_kn_cm": moment_y, "applied_mz_kn_cm": moment_z,
+                        "my_rd_kn_cm": my_rd, "mz_rd_kn_cm": mz_rd,
                         "moment_y_ratio": moment_y_ratio, "moment_z_ratio": moment_z_ratio,
                         "interaction_case": (
                             "N/NRd + 8/9(M_y/M_yRd + M_z/M_zRd)"
@@ -686,6 +801,9 @@ def verify_tubular(element, model, results=None):
                     flexocompression.append({
                         "combination": combination, "member": member.name,
                         "utilization": ratio, "axial_ratio": axial_ratio,
+                        "axial_sd_kn": abs(axial), "axial_rd_kn": compression_rd,
+                        "applied_my_kn_cm": moment_y, "applied_mz_kn_cm": moment_z,
+                        "my_rd_kn_cm": my_rd, "mz_rd_kn_cm": mz_rd,
                         "moment_y_ratio": moment_y_ratio, "moment_z_ratio": moment_z_ratio,
                         "interaction_case": (
                             "N/NRd + 8/9(M_y/M_yRd + M_z/M_zRd)"
@@ -695,25 +813,6 @@ def verify_tubular(element, model, results=None):
                         ),
                         "status": "APROVADO" if ratio <= 1.0 else "REPROVADO",
                     })
-            if family in RECTANGULAR_FAMILIES:
-                for axis, moment, shear, mrd, vrd in (
-                    ("y", moment_y, shear_z, my_rd, shear_z_rd),
-                    ("z", moment_z, shear_y, mz_rd, shear_y_rd),
-                ):
-                    if moment or shear:
-                        if bending_outside_domain and moment:
-                            bending_demand_outside_domain = True
-                            continue
-                        moment_ratio = moment / mrd if moment and mrd else 0.0
-                        ratio = moment_ratio**2 + (shear / vrd) ** 2
-                        shear_interactions.append({
-                            "combination": combination, "member": member.name,
-                            "axis": axis, "shear_axis": "z" if axis == "y" else "y",
-                            "M_sd_kn_cm": moment, "V_sd_kn": shear,
-                            "M_rd_kn_cm": mrd, "V_rd_kn": vrd,
-                            "utilization": ratio,
-                            "status": "APROVADO" if ratio <= 1.0 else "REPROVADO",
-                        })
             if torque >= MIN_TORQUE_KN_M * 100.0:
                 if torsion_rd is None:
                     torsion_demand_outside_domain = True
@@ -754,17 +853,32 @@ def verify_tubular(element, model, results=None):
                             "combination": combination, "member": member.name,
                             "utilization": ratio, "axial_ratio": n_ratio,
                             "moment_ratio": m_ratio, "shear_ratio": v_ratio,
+                            "torque_sd_kn_cm": torque, "torque_rd_kn_cm": torsion_rd,
                             "torsion_ratio": torque_ratio,
                             "status": "APROVADO" if ratio <= 1.0 else "REPROVADO",
                         })
 
         tension_note = (
-            "Resistência calculada por escoamento da seção bruta; ruptura líquida e ligação não verificadas."
+            "Verificados escoamento da seção bruta e ruptura da seção líquida fora da ligação; "
+            + ("adotado An0=Ag por não haver furos configurados. "
+               if net_area_override is None else "adotado An0 informado nos parâmetros de cálculo. ")
+            + (f"adotado Ct={tension_ct:.3g}. " if family == "Tubular Circular" else "")
+            + "Ruptura na região da ligação não verificada."
         )
         checks["axial_tension"] = _critical_result(
             tension_candidates, "Tração axial", {
                 "Ag_cm2": section["Ag_cm2"], "fy_kn_cm2": fy,
                 "gamma_a1": GAMMA_A1, "Nt_Rd_kn": tension_rd,
+                "gross_yield_Nt_Rd_kn": tension_gross_rd,
+                "net_rupture_Nt_Rd_kn": tension_net_rd if check_net_rupture else None,
+                "An0_cm2": tension_area_net if check_net_rupture else None,
+                "Ct": tension_ct if family == "Tubular Circular" else None,
+                "Ae_cm2": tension_area_effective if family == "Tubular Circular" else None,
+                "fu_kn_cm2": fu, "gamma_u": 1.35 if check_net_rupture else None,
+                "gamma_a2": 1.35 if family == "Tubular Circular" else None,
+                "governing_tension_limit_state": (
+                    "gross_yield" if tension_gross_rd <= tension_net_rd else "net_rupture"
+                ) if check_net_rupture else "gross_yield",
                 "note": tension_note,
             }, "applied", "Nt_Rd_kn",
         )
@@ -794,71 +908,6 @@ def verify_tubular(element, model, results=None):
             checks["axial_compression"].update(
                 status="not_checked", utilization=None, detail=domain_detail,
             )
-
-        if slenderness_limit is not None:
-            if slenderness_candidates:
-                critical_slenderness = max(slenderness_candidates, key=lambda item: item["utilization"])
-                circular_recommendation = family == "Tubular Circular"
-                checks["slenderness"] = {
-                    "status": "checked", "utilization": critical_slenderness["utilization"],
-                    "critical_check": (
-                        "Índice de esbeltez recomendado" if circular_recommendation
-                        else "Limitação do índice de esbeltez"
-                    ),
-                    "critical_combination": critical_slenderness["combination"],
-                    "critical_member": critical_slenderness["member"],
-                    "parameters": {
-                        "lambda_y": critical_slenderness["lambda_y"],
-                        "lambda_z": critical_slenderness["lambda_z"],
-                        "lambda_max": critical_slenderness["lambda_max"],
-                        "compression_limit": slenderness_limit,
-                        "Ly_cm": lengths_cm[0], "Lz_cm": lengths_cm[1],
-                        "ry_cm": section["ry_cm"], "rz_cm": section["rz_cm"],
-                        "recommended": circular_recommendation,
-                    },
-                    "detail": (
-                        "Recomendação da NBR 8800:2024, 5.3.7.1; quando excedida, estabelecer novos limites conforme 5.3.7.2."
-                        if circular_recommendation else
-                        "NBR 14762:2010, 9.7.4; KL/r ≤ 200."
-                    ),
-                }
-            else:
-                checks["slenderness"] = {
-                    "status": "not_applicable", "utilization": None,
-                    "detail": "nenhuma combinação apresentou compressão axial",
-                }
-        else:
-            checks["slenderness"] = {
-                "status": "not_applicable", "utilization": None,
-                "detail": "a limitação de esbeltez não é exibida para esta família tubular",
-            }
-
-        ratio_data = (
-            {"D_t": section["D_mm"] / section["t_mm"],
-             "D_t_limit": 0.45 * e / fy,
-             "utilization": (section["D_mm"] / section["t_mm"]) / (0.45 * e / fy),
-             "standard": "NBR 8800:2024, 5.3.4.3 e Anexo D, D.2.6"}
-            if family == "Tubular Circular" else
-            {"b_t": max_flat_ratio, "limit": 500.0,
-             "recommended_limit": 250.0,
-             "utilization": max_flat_ratio / 500.0,
-             "standard": "NBR 14762:2010, 9.1.2, Tabela 4"}
-        )
-        ratio_utilization = ratio_data["utilization"]
-        checks["width_thickness"] = {
-            "status": "checked", "utilization": ratio_utilization,
-            "critical_check": (
-                "Relação D/t" if family == "Tubular Circular"
-                else "Relação largura/espessura"
-            ),
-            "critical_combination": "—", "parameters": ratio_data,
-            "detail": (
-                "Excede o limite normativo de aplicabilidade." if ratio_utilization > 1.0 else
-                "Limite normativo atendido; a recomendação de 250 para tubos formados é informativa."
-                if family in RECTANGULAR_FAMILIES and max_flat_ratio > 250.0 else
-                "Limite normativo atendido."
-            ),
-        }
 
         def moment_result(candidates, axis, capacity, parameters):
             return _critical_result(
@@ -896,52 +945,62 @@ def verify_tubular(element, model, results=None):
             "applied", "Vrd_z_kn",
         )
         if family in RECTANGULAR_FAMILIES:
-            if shear_interactions:
-                governing_ms = max(shear_interactions, key=lambda item: item["utilization"])
-                checks["moment_shear"] = {
-                    "status": "checked", "utilization": governing_ms["utilization"],
-                    "critical_check": "Momento e cortante",
-                    "critical_combination": governing_ms["combination"],
-                    "critical_member": governing_ms["member"],
-                    "parameters": {
-                        "axis": governing_ms["axis"],
-                        "M_sd_kn_cm": governing_ms["M_sd_kn_cm"],
-                        "V_sd_kn": governing_ms["V_sd_kn"],
-                        "M_rd_kn_cm": governing_ms["M_rd_kn_cm"],
-                        "V_rd_kn": governing_ms["V_rd_kn"],
-                        "pairs": [
-                            {"axis": item["axis"], "shear_axis": item["shear_axis"],
-                             "M_sd": item["M_sd_kn_cm"],
-                             "V_sd": item["V_sd_kn"], "M_rd": item["M_rd_kn_cm"],
-                             "V_rd": item["V_rd_kn"], "ratio": item["utilization"],
-                             "applies": True, "stiffened": False}
-                            for item in shear_interactions
-                        ],
-                    }, "detail": "NBR 14762:2010, 9.8.4; alma sem enrijecedor transversal.",
-                }
+            checks["moment_shear"] = simultaneous_shear or _no_simultaneous_shear()
+        else:
+            if circular_biaxial_shear:
+                high_torsion_shear_cases = [
+                    item for item in circular_biaxial_shear if item["torsion_ratio"] > 0.20
+                ]
+                if high_torsion_shear_cases:
+                    critical_unverified = high_torsion_shear_cases[0]
+                    checks["moment_shear"] = {
+                        "status": "not_checked", "utilization": None,
+                        "critical_combination": critical_unverified["combination"],
+                        "parameters": {**shear_parameters,
+                            "clause": "NBR 8800:2024, 5.5.1.3 e 5.5.2.3-b/d"},
+                        "detail": "Cortantes nos dois eixos combinados com torção superior a 20% de TRd requerem a verificação conjunta por tensões de 5.5.2.3; essa combinação completa não foi calculada.",
+                    }
+                else:
+                    for shear_case in circular_biaxial_shear:
+                        tau_sd = shear_case["tau_sd_kn_cm2"]
+                        yield_ratio = tau_sd / shear_parameters["tau_yield_rd_kn_cm2"]
+                        stability_ratio = tau_sd / shear_parameters["tau_stability_rd_kn_cm2"]
+                        shear_case.update(
+                            tau_yield_rd_kn_cm2=shear_parameters["tau_yield_rd_kn_cm2"],
+                            tau_stability_rd_kn_cm2=shear_parameters["tau_stability_rd_kn_cm2"],
+                            lambda0_shear=shear_parameters["lambda0_shear"],
+                            chi_shear=shear_parameters["chi_shear"],
+                            yield_utilization=yield_ratio,
+                            stability_utilization=stability_ratio,
+                            utilization=max(yield_ratio, stability_ratio),
+                            status="APROVADO" if max(yield_ratio, stability_ratio) <= 1.0 else "REPROVADO",
+                        )
+                    governing_vv = max(circular_biaxial_shear, key=lambda item: item["utilization"])
+                    checks["moment_shear"] = {
+                        "status": "checked", "utilization": governing_vv["utilization"],
+                        "critical_check": "Cortantes simultâneos",
+                        "critical_combination": governing_vv["combination"],
+                        "critical_member": governing_vv["member"],
+                        "parameters": {
+                            **shear_parameters,
+                            "V_y_sd_kn": governing_vv["V_y_sd_kn"],
+                            "V_z_sd_kn": governing_vv["V_z_sd_kn"],
+                            "tau_sd_kn_cm2": governing_vv["tau_sd_kn_cm2"],
+                            "tau_yield_rd_kn_cm2": governing_vv["tau_yield_rd_kn_cm2"],
+                            "tau_stability_rd_kn_cm2": governing_vv["tau_stability_rd_kn_cm2"],
+                            "yield_utilization": governing_vv["yield_utilization"],
+                            "stability_utilization": governing_vv["stability_utilization"],
+                            "clause": "NBR 8800:2024, 5.5.1.3 e 5.5.2.3-b/d",
+                        },
+                        "detail": (
+                            "Cortantes nos dois eixos combinados por sua resultante; verificadas as tensões de escoamento e instabilidade ao cisalhamento da ABNT NBR 8800:2024, 5.5.2.3-b/d."
+                        ),
+                    }
             else:
                 checks["moment_shear"] = {
                     "status": "not_applicable", "utilization": None,
-                    "detail": "nenhuma combinação apresentou momento/cortante relevante",
+                    "detail": "sem cortantes simultâneos nos dois eixos; as verificações uniaxiais da NBR 8800:2024, 5.4.3.6, foram aplicadas",
                 }
-            if bending_demand_outside_domain:
-                checks["moment_shear"].update(
-                    status="not_checked", utilization=None,
-                    detail="interação M-V não calculada nos pontos com flexão fora do domínio da NBR 14762:2010.",
-                )
-        else:
-            checks["moment_shear"] = {
-                    "status": "not_checked" if circular_biaxial_shear else "not_applicable",
-                    "utilization": None,
-                    "critical_combination": (
-                        circular_biaxial_shear[0]["combination"] if circular_biaxial_shear else None
-                    ),
-                    "detail": (
-                        "cortantes simultâneos nos dois eixos requerem verificação por tensões conforme NBR 8800:2024, 5.5.1.3 e 5.5.2.3; esta interação não foi calculada."
-                        if circular_biaxial_shear else
-                        "sem cortantes simultâneos nos dois eixos; as verificações uniaxiais da NBR 8800:2024, 5.4.3.6, foram aplicadas"
-                    ),
-            }
 
         def interaction_result(items, title):
             if not items:
@@ -949,7 +1008,7 @@ def verify_tubular(element, model, results=None):
                         "detail": "nenhuma combinação apresentou solicitações simultâneas"}
             governing = max(items, key=lambda item: item.get("utilization", -1.0))
             return {
-                **governing, "critical_combination": governing["combination"],
+                **governing, "status": "checked", "critical_combination": governing["combination"],
                 "critical_member": governing["member"], "critical_check": title,
                 "parameters": governing,
             }
@@ -1013,10 +1072,18 @@ def verify_tubular(element, model, results=None):
                 checks["torsion_interaction"]["detail"] = (
                     "NBR 8800:2024, 5.5.2.2; interação avaliada no eixo solicitado."
                 )
+        elif peak_torque is not None and torsion_rd and peak_torque[0] / torsion_rd <= 0.20:
+            demand, combination, member_name = peak_torque
+            checks["torsion_interaction"] = {
+                "status": "not_applicable", "utilization": None,
+                "critical_combination": combination, "critical_member": member_name,
+                "parameters": {"torque_sd_kn_cm": demand, "torque_rd_kn_cm": torsion_rd},
+                "detail": "Interação com torção dispensada.",
+            }
         else:
             checks["torsion_interaction"] = {
                 "status": "not_applicable", "utilization": None,
-                "detail": "torção ausente ou inferior a 20% da resistência; verificação separada N+M permanece aplicável",
+                "detail": "Dados insuficientes para demonstrar a dispensa da interação com torção.",
             }
         if torsion_demand_outside_domain:
             checks["torsion_interaction"].update(
@@ -1040,40 +1107,14 @@ def verify_tubular(element, model, results=None):
                     "NBR 8800:2024, 5.4.3.6; Lv adotado igual ao comprimento total do elemento."
                 )
 
-        supplemental_checks = (
-            SUPPLEMENTAL_CHECKS
-            if family == "Tubular Circular"
-            else frozenset()
-        )
-        governing_checks = [
-            item for key, item in checks.items() if key not in supplemental_checks
-        ]
-        checked = [item for item in governing_checks if item.get("status") == "checked"]
-        failed = [item for item in checked if item.get("utilization") is not None and item["utilization"] > 1.0]
-        unverified = [item for item in governing_checks if item.get("status") == "not_checked"]
-        controlling = max(
-            failed or [item for item in checked if item.get("utilization") is not None],
-            key=lambda item: item.get("utilization", 0.0), default=None,
-        )
-        if failed:
-            summary = dict(controlling)
-        elif unverified:
-            summary = dict(controlling or unverified[0])
-            summary.update(status="not_checked", detail="; ".join(item.get("detail", "") for item in unverified))
-        elif controlling:
-            summary = dict(controlling)
-        else:
-            summary = {
-                "status": "checked", "utilization": 0.0,
-                "detail": "Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
-            }
+        summary = _calculator_summary(checks, family)
         summary.update({
-            "checks": checks,
+            "first_combination": first_combination,
             "standard": standard,
             "notes": tuple(notes),
             "scope_warnings": (
                 "Verificação de barras sem dimensionamento de ligações.",
-                "Em tração, ruptura da seção líquida e resistência da ligação não foram avaliadas.",
+                "Em tração, a ruptura efetiva na região da ligação e a resistência da ligação não foram avaliadas.",
             ),
             "torsion_summary": {
                 "available": bool(results),
@@ -1090,11 +1131,6 @@ def verify_tubular(element, model, results=None):
                 "fy_kn_cm2": fy, "fu_kn_cm2": fu,
             },
         })
-        if not checked and not unverified:
-            summary.update(
-                status="checked", utilization=0.0,
-                detail="Nenhuma solicitação nas combinações analisadas; utilização considerada nula.",
-            )
         return summary
     except (KeyError, TypeError, ValueError, ZeroDivisionError, ArithmeticError) as error:
         detail = str(error) or "não foi possível verificar o tubo"
@@ -1108,3 +1144,20 @@ def verify_tubular(element, model, results=None):
             ) else "NBR 14762:2010",
             "scope_warnings": ("Verificação de barras sem dimensionamento de ligações.",),
         }
+
+
+def memorial_checks(summary):
+    """Adapt only the displayed tube results, preserving the governing checks."""
+    checks = dict((summary or {}).get("checks") or {})
+    if not checks:
+        return checks
+    for key in MEMORIAL_KEYS:
+        item = checks.get(key) or {}
+        if key == "torsion" and item.get("parameters") and not item["parameters"].get("T_Rd_kn_cm"):
+            checks[key] = dict(item, status="not_checked", detail=item["parameters"].get("clause", "Resistência indisponível."))
+        elif (key != "torsion_interaction" and item.get("status") == "not_applicable" and item.get("parameters")
+              and summary.get("first_combination") is not None):
+            field = "applied_kn_cm" if key.startswith("flexion") or key == "torsion" else "applied_kn"
+            checks[key] = {**item, field: 0.0, "utilization": 0.0, "detail": "",
+                           "critical_combination": summary["first_combination"]}
+    return checks

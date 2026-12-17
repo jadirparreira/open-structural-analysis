@@ -1220,8 +1220,8 @@ class MemorialTopPalette(QFrame):
         self.chapter_selector = SelectorComboBox(self)
         self.chapter_selector.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.chapter_selector.setFixedHeight(30)
-        self.chapter_selector.setToolTip("Sessões do memorial")
-        self.chapter_selector.setAccessibleName("Sessões do memorial")
+        self.chapter_selector.setToolTip("Seções do memorial")
+        self.chapter_selector.setAccessibleName("Seções do memorial")
         self.chapter_selector.currentIndexChanged.connect(self._chapter_selected)
         layout.addWidget(self.chapter_selector)
 
@@ -1247,6 +1247,12 @@ class MemorialTopPalette(QFrame):
         self.zoom_button.setAccessibleName("Zoom do memorial")
         self.zoom_button.clicked.connect(self._toggle_zoom_popup)
         layout.addWidget(self.zoom_button)
+
+        self.page_indicator = QLabel("— / —", self)
+        self.page_indicator.setAccessibleName("Página atual e total de páginas")
+        self.page_indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_indicator.setStyleSheet("color: #24292f; background: transparent; border: none;")
+        layout.addWidget(self.page_indicator)
 
         self.zoom_popup = QFrame(
             window, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint,
@@ -1287,11 +1293,31 @@ class MemorialTopPalette(QFrame):
         zoom_popup_layout.addWidget(self.zoom_slider, 0, Qt.AlignmentFlag.AlignHCenter)
 
         preview = window.structure_report_preview
+        preview.position_changed.connect(self._sync_position)
         preview.document_ready.connect(self._schedule_chapter_refresh)
         preview.document_unavailable.connect(self.clear_document_state)
         self.hide()
         _standardize_palette_button_sizes(self)
         _register_palette_tooltips(self)
+
+    def _sync_position(self, page: int, offset: float) -> None:
+        preview = self._window.structure_report_preview
+        total = preview.pdf_document.pageCount()
+        if not total or not self.chapter_selector.count():
+            return
+        self.page_indicator.setText(f"{page + 1} / {total}")
+        # At the end, the last heading may never reach the viewport's top.
+        bar = preview.scroll_area.verticalScrollBar()
+        limit = float("inf") if bar.maximum() and bar.value() == bar.maximum() else offset + 1.0
+        best = (0, 0.0)
+        selected = 0
+        for index in range(1, self.chapter_selector.count()):
+            start, location = self.chapter_selector.itemData(index)
+            destination = (start, max(0.0, location.y()))
+            if best < destination <= (page, limit):
+                best, selected = destination, index
+        with QSignalBlocker(self.chapter_selector):
+            self.chapter_selector.setCurrentIndex(selected)
 
     def _chapter_selected(self, index: int) -> None:
         destination = self.chapter_selector.itemData(index)
@@ -1363,6 +1389,11 @@ class MemorialTopPalette(QFrame):
         self.chapter_selector.setCurrentIndex(0)
         self.chapter_selector.setEnabled(preview._has_document)
         self.chapter_selector.blockSignals(False)
+        digits = len(str(preview.pdf_document.pageCount()))
+        self.page_indicator.setFixedWidth(self.page_indicator.fontMetrics().horizontalAdvance(
+            "8" * digits + " / " + "8" * digits
+        ) + 8)
+        self._sync_position(*preview.reading_position())
         value = preview.zoom_percent()
         self.zoom_slider.blockSignals(True)
         self.zoom_slider.setValue(self._zoom_position_for_percent(value))
@@ -1376,6 +1407,7 @@ class MemorialTopPalette(QFrame):
         QTimer.singleShot(0, self.refresh_chapters)
 
     def clear_document_state(self) -> None:
+        self.page_indicator.setText("— / —")
         self.chapter_selector.blockSignals(True)
         self.chapter_selector.clear()
         self.chapter_selector.setEnabled(False)

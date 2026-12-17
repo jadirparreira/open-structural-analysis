@@ -261,6 +261,81 @@ def _draw_triad(figure, view: View) -> None:
         triad.text(*(tip * 1.25), label, color=color, fontsize=6, ha="center", va="center")
 
 
+def _analytical_symbols(model, polylines, support_mesh):
+    """Use the interactive model's node restraints and local end indicators."""
+    from osa.rendering.batched_renderer import BatchedMemberRenderer, BatchedNodeRenderer
+    from osa.rendering.elastic_support_overlay import ElasticSupportOverlay
+    from osa.rendering.local_axes_renderer import LocalAxesRenderer
+
+    radius = 0.05
+    if support_mesh is None:
+        support_mesh = BatchedNodeRenderer(glyphs=True).build_supports(model, radius)
+    releases, springs = [], []
+    for name, line, _ in polylines:
+        member = model.bars[name]
+        if member.tension_only:
+            continue
+        if any(member.releases):
+            basis = LocalAxesRenderer.basis(
+                model.nodes[member.start_node], model.nodes[member.end_node], rotation=member.rotation,
+            )
+            if basis is not None:
+                BatchedMemberRenderer._append_release_polylines(
+                    releases, line[0], line[-1], member.releases, radius, basis,
+                )
+        springs.extend(ElasticSupportOverlay._member_end_positions(
+            member, model.nodes, radius, follow_section=False,
+        ))
+    return support_mesh, releases, springs
+
+
+def _draw_end_symbols(axes, view, releases, springs, visibility):
+    from matplotlib.collections import LineCollection
+
+    clear = []
+    for line in releases:
+        projected = view.project(line)
+        depths = line @ visibility.direction
+        # An edge-on loop can have two depths at the same projected point.
+        edge_on = len(line) > 2 and np.linalg.matrix_rank(projected - projected[0], tol=1e-9) < 2
+        step = 1 if edge_on else len(line) - 1
+        for i in range(0, len(line) - 1, step):
+            stroke = projected[i:i + step + 1]
+            mask = visibility.clip(stroke, depths[i:i + step + 1], 0.5)
+            if mask is False:
+                continue
+            if mask is None:
+                clear.append(stroke)
+                continue
+            artist = LineCollection([stroke], colors="black", linewidths=0.85, capstyle="round", zorder=5)
+            axes.add_collection(artist, autolim=False)
+            artist.set_clip_path(mask, axes.transData)
+    if clear:
+        axes.add_collection(LineCollection(
+            clear, colors="black", linewidths=0.85, capstyle="round", zorder=5,
+        ), autolim=False)
+    if not springs:
+        return
+    from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    icon = Path(__file__).parents[1] / "resources" / "icons" / "elastic-support.svg"
+    image = QImage(96, 96, QImage.Format.Format_RGBA8888)
+    image.fill(0)
+    with QPainter(image) as painter:
+        QSvgRenderer(str(icon)).render(painter)
+    rgba = np.frombuffer(image.bits(), dtype=np.uint8).reshape(96, 96, 4).copy()
+    for point, spring in zip(view.project(np.asarray(springs)), springs):
+        clip = visibility.clip(point[None, :], np.array([spring @ visibility.direction]), 5.0)
+        if clip is False:
+            continue
+        icon = OffsetImage(rgba, zoom=0.1)
+        axes.add_artist(AnnotationBbox(icon, point, frameon=False, pad=0, zorder=6))
+        if clip is not None:
+            icon.image.set_clip_path(clip, axes.transData)
+
+
 def _draw_supports(axes, model, view: View) -> None:
     supported = [
         (node.x, node.y, node.z) for node in model.nodes.values()
@@ -552,8 +627,15 @@ def render_model_view(
         )
         if cover_rendering and model_mode == "executive" else []
     )
+    analytical = model_mode == "analytic"
+    releases, springs = [], []
+    if analytical:
+        supports, releases, springs = _analytical_symbols(model, polylines, support_mesh)
+        if supports.n_cells:
+            components.append((supports, "#a8b0b9"))
     groups = [line for _, line, _ in polylines] + [line for line, _ in plates]
     groups.extend(mesh.points for mesh, _ in components if mesh.n_points)
+    groups.extend(releases)
     projected_groups = [view.project(points) for points in groups if len(points)]
     projected_all = np.vstack(projected_groups or [np.zeros((1, 2))])
     span = np.ptp(projected_all, axis=0)
@@ -565,7 +647,14 @@ def render_model_view(
             axes, model, view, polylines, plates,
             member_status=member_status, cover_rendering=cover_rendering,
         )
-        if cover_rendering:
+        if analytical:
+            from .symbol_visibility import SymbolVisibility
+
+            visibility = SymbolVisibility(axes, view, polylines, plates)
+            _draw_projected_meshes(axes, components, view, PolyCollection, zorder=3,
+                                   edge_color="#6e7781", line_width=0.4, visibility=visibility)
+            _draw_end_symbols(axes, view, releases, springs, visibility)
+        elif cover_rendering:
             _draw_projected_meshes(axes, components, view, PolyCollection, zorder=3)
         else:
             _draw_supports(axes, model, view)
@@ -596,9 +685,7 @@ def render_executive_model_image(
 
     import pyvista as pv
 
-    from osa.rendering.batched_renderer import (
-        BatchedRigidBarRenderer, BatchedMemberRenderer,
-    )
+    from osa.rendering.batched_renderer import BatchedRigidBarRenderer
     from osa.rendering.node_component_renderer import (
         STAIR_WOOD_COLOR, STAIR_WOOD_EDGE_COLOR, stair_wood_edge_mesh,
     )
@@ -624,12 +711,15 @@ def render_executive_model_image(
     detail_scene = _DetachedDetailingScene(
         SimpleNamespace(_marker_radius_current=0.05)
     )
-    solids = list(detail_scene.detailing_view_solid_meshes(model))
+    solids, member_batch = detail_scene.detailing_view_solid_meshes(
+        model, include_member_batch=True,
+    )
     # The executive cover shows physical components. Analytical restraint
     # glyphs overlap the anchors below base plates and look like protrusions
     # on their bends. Never overlay them on the physical detailing solids.
 
-    plotter = pv.Plotter(off_screen=True, window_size=(1500, 1000))
+    window_size = (1500, 1000)
+    plotter = pv.Plotter(off_screen=True, window_size=window_size)
     plotter.set_background("white")
     points_for_bounds = []
     face_groups: dict[str, list] = {}
@@ -685,11 +775,6 @@ def render_executive_model_image(
             owner = getattr(model, "bars", {}).get(name)
             color = getattr(owner, "color", "#24292f")
             add_face(mesh, color)
-            add_edges(
-                mesh,
-                edge_color(color),
-                silhouette=bool(owner and owner.section in BatchedMemberRenderer._silhouette_sections),
-            )
     if getattr(model, "rigid_bars", None):
         _names, rigid_lines = BatchedRigidBarRenderer().build(model)
         if rigid_lines.n_cells:
@@ -707,13 +792,22 @@ def render_executive_model_image(
         center, span = np.zeros(3), 1.0
     camera_direction = np.asarray(directions[direction], dtype=float)
     camera_direction /= np.linalg.norm(camera_direction)
-    plotter.camera_position = (
-        center + camera_direction * span * 4.0,
-        center,
-        (0.0, 1.0, 0.0) if abs(camera_direction[2]) > 0.99 else (0.0, 0.0, 1.0),
-    )
+    up = (0.0, 1.0, 0.0) if abs(camera_direction[2]) > 0.99 else (0.0, 0.0, 1.0)
+    half_height = span / 2
+    if points_for_bounds:
+        # Fit the projected solids, including the extra height of isometric views.
+        right = np.cross(up, camera_direction)
+        right /= np.linalg.norm(right)
+        basis = np.column_stack((right, np.cross(camera_direction, right)))
+        projected = (bounds_points - center) @ basis
+        lo, hi = projected.min(axis=0), projected.max(axis=0)
+        center += basis @ ((lo + hi) / 2)
+        width, height = hi - lo
+        aspect = window_size[0] / window_size[1]
+        half_height = 0.54 * max(height, width / aspect, 1e-3)
+    plotter.camera_position = (center + camera_direction * span * 4.0, center, up)
     plotter.camera.parallel_projection = True
-    plotter.camera.parallel_scale = span * 0.50
+    plotter.camera.parallel_scale = half_height
     camera = plotter.renderer.GetActiveCamera()
     for mesh, color in silhouettes:
         silhouette = SolidMemberRenderer.silhouette_for(mesh, camera)
@@ -726,22 +820,33 @@ def render_executive_model_image(
             ambient=0.25, diffuse=0.75, specular=0.12,
             pickable=False, reset_camera=False, render=False,
         )
-    for color, meshes in edge_groups.items():
-        combined = pv.merge(meshes, merge_points=False) if len(meshes) > 1 else meshes[0]
+
+    def draw_lines(mesh, width, **style):
+        if not mesh.n_lines:
+            return
         actor = plotter.add_mesh(
-            combined, color=color, line_width=1.0, lighting=False,
+            mesh, line_width=width, lighting=False, **style,
             pickable=False, reset_camera=False, render=False,
         )
         mapper = actor.GetMapper()
         mapper.SetResolveCoincidentTopologyToPolygonOffset()
         mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-1.0, -1.0)
+
+    # Use the same profile lines as the interactive model. Feature angles alone
+    # miss the tangent transitions between straight walls and rounded corners.
+    draw_lines(member_batch.edges, 1.5, scalars="rgb", rgb=True)
+    contour = detail_scene._member_renderer.silhouette_mesh(member_batch, camera)
+    draw_lines(contour, 3.0, scalars="rgb", rgb=True)
+    for color, meshes in edge_groups.items():
+        combined = pv.merge(meshes, merge_points=False) if len(meshes) > 1 else meshes[0]
+        draw_lines(combined, 1.0, color=color)
     # Faces are added after the camera is placed. Recompute depth clipping
     # from the complete scene, including when no support glyph actors exist.
     plotter.reset_camera_clipping_range()
     try:
         plotter.show(
             auto_close=False, interactive=False, screenshot=str(target),
-            window_size=(1500, 1000),
+            window_size=window_size,
         )
     finally:
         plotter.close()
@@ -801,9 +906,12 @@ def _cover_component_meshes(model, *, include_stair_components: bool, support_me
     return meshes
 
 
-def _draw_projected_meshes(axes, meshes, view, collection_type, *, zorder=2):
-    polygons, colors, depths = [], [], []
-    towards_camera = view.axes()[2]
+def _draw_projected_meshes(
+    axes, meshes, view, collection_type, *, zorder=2, edge_color="#57606a", line_width=0.12,
+    visibility=None,
+):
+    polygons, colors, depths, masks = [], [], [], []
+    towards_camera = -view.axes()[2]
     for mesh, color in meshes:
         cells = np.asarray(mesh.faces, dtype=np.int64)
         if not len(cells):
@@ -815,14 +923,26 @@ def _draw_projected_meshes(axes, meshes, view, collection_type, *, zorder=2):
             count = int(cells[cursor])
             ids = cells[cursor + 1:cursor + count + 1]
             cursor += count + 1
-            polygons.append(projected_points[ids])
+            polygon = projected_points[ids]
+            depth = points[ids] @ towards_camera
+            mask = visibility.clip(polygon, depth, line_width) if visibility else None
+            if mask is False:
+                continue
+            masks.append(mask)
+            polygons.append(polygon)
             colors.append(color)
-            depths.append(float(np.mean(points[ids] @ towards_camera)))
+            depths.append(float(depth.mean()))
     if not polygons:
         return
-    order = np.argsort(depths)
-    axes.add_collection(collection_type(
-        [polygons[index] for index in order],
-        facecolors=[colors[index] for index in order],
-        edgecolors="#57606a", linewidths=0.12, zorder=zorder,
-    ))
+    from itertools import groupby
+
+    for mask, indices in groupby(np.argsort(depths), key=masks.__getitem__):
+        group = list(indices)
+        artist = collection_type(
+            [polygons[index] for index in group],
+            facecolors=[colors[index] for index in group],
+            edgecolors=edge_color, linewidths=line_width, zorder=zorder,
+        )
+        axes.add_collection(artist, autolim=False)
+        if mask is not None:
+            artist.set_clip_path(mask, axes.transData)

@@ -152,7 +152,7 @@ class CalculationMemorialDialog(QDialog):
     ) -> str:
         from osa.verification.cold_formed import CHECKS, METHODS
         from osa.verification.cold_formed_buckling import FAMILIES
-        from osa.verification.tubular_profiles import CHECK_KEYS as TUBULAR_CHECK_KEYS
+        from osa.verification.tubular_profiles import MEMORIAL_KEYS as TUBULAR_CHECK_KEYS
         from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
         equation_objects = equation_objects if equation_objects is not None else {}
@@ -643,7 +643,7 @@ class CalculationMemorialDialog(QDialog):
             return heading + "".join(rows.values())
         if memory.get("profile_type") in TUBULAR_FAMILIES:
             rows = {
-                key: CalculationMemorialDialog._tubular_section(memory, key, equation)
+                key: CalculationMemorialDialog._tubular_section(memory, key, spaced_equations)
                 for key in TUBULAR_CHECK_KEYS
                 if verification_sections is None or key in memory
             }
@@ -2680,96 +2680,38 @@ class CalculationMemorialDialog(QDialog):
         return "".join(parts)
 
     @staticmethod
-    def _tubular_section(memory, key, render_equation):
+    def _tubular_section(memory, key, render_equations):
         from osa.verification.tubular_profiles import CIRCULAR_RULES, RULES
+        from .tubular_equations import equations_for
 
-        rule_set = CIRCULAR_RULES if memory.get("profile_type") == "Tubular Circular" else RULES
-        title, default_clause = rule_set[key]
+        circular = memory.get("profile_type") == "Tubular Circular"
+        title, clause = (CIRCULAR_RULES if circular else RULES)[key]
         item = memory.get(key) or {}
-        p = item.get("parameters") or {}
-        clause = p.get("clause", p.get("standard", default_clause))
-        detail = item.get("detail", "")
+        summary = memory.get("verification_summary") or {}
         parts = [f"<p><b>{escape(title)} · {escape(clause)}</b></p>"]
-        if detail:
-            parts.append(f"<p>{escape(str(detail))}</p>")
-
-        def add(label, latex, fallback):
-            parts.append(
-                f'<p style="margin:0 0 2px;color:#57606a"><strong>{escape(label)}</strong> '
-                f'({escape(clause)})</p>'
-            )
-            parts.append(
-                '<p align="center" style="margin:0 0 10px;color:#57606a;text-align:center">'
-                + render_equation((latex,), fallback, indent_continuations=False) + "</p>"
-            )
-
-        if key == "axial_tension":
-            add("Escoamento da seção bruta", r"N_{t,Rd}=\dfrac{A_g f_y}{\gamma_{a1}}",
-                f"Nt,Rd = Ag·fy/γa1 = {p.get('Nt_Rd_kn', '—')} kN")
-            if item.get("utilization") is not None:
-                add("Taxa de utilização", r"\eta_t=\dfrac{|N_{t,Sd}|}{N_{t,Rd}}",
-                    f"ηt = {item['utilization']:.4f}")
-        elif key == "axial_compression":
-            add("Esbeltez reduzida e fator χ", r"\lambda_0=\sqrt{\dfrac{A_g f_y}{N_e}},\quad \chi=\begin{cases}0,658^{\lambda_0^2},&\lambda_0\leq1,5\\0,877/\lambda_0^2,&\lambda_0>1,5\end{cases}",
-                f"λ0={p.get('lambda0', '—')}; χ={p.get('chi', '—')}")
-            if p.get("Aef_cm2") is not None:
-                add("Resistência à compressão", r"N_{c,Rd}=\dfrac{\chi A_{ef}f_y}{\gamma}",
-                    f"Nc,Rd = {p.get('Nc_Rd_kn', '—')} kN; Aef={p.get('Aef_cm2', '—')} cm²")
-        elif key in {"flexion_y", "flexion_z"}:
-            if memory.get("profile_type") == "Tubular Circular":
-                add("Esbeltez local da parede", r"\lambda=\dfrac{D}{t}",
-                    f"D/t = {p.get('D_t', '—')}")
-                add("Momento resistente", r"M_{Rd}=\dfrac{M_n}{\gamma_{a1}}",
-                    f"Mn={p.get('Mn_kn_cm', '—')} kN·cm; MRd={p.get('MRd_kn_cm', '—')} kN·cm ({p.get('branch', '—')})")
-            else:
-                add("Flambagem local e módulo efetivo", r"M_\ell=\dfrac{k_\ell\pi^2E}{12(1-\nu^2)(b_w/t)^2}W_c,\quad W_{ef}=W\;\mathrm{ou}\;W\dfrac{1-0,22/\lambda_p}{\lambda_p}",
-                    f"kℓ={p.get('k_local', '—')}; Mℓ={p.get('M_local_kn_cm', '—')} kN·cm; Wef={p.get('Wef_cm3', '—')} cm³")
-                add("Flambagem lateral com torção", r"M_e=C_b\sqrt{N_{e,\perp}GJ},\quad M_{Rd}=\min(M_{Rd,local},M_{Rd,FLT})",
-                    f"Cb={p.get('Cb', '—')}; Me={p.get('Me_kn_cm', '—')} kN·cm; χFLT={p.get('chi_flt', '—')}")
-        elif key in {"shear_y", "shear_z"}:
-            if memory.get("profile_type") == "Tubular Circular":
-                add("Resistência ao cisalhamento", r"V_{Rd}=\dfrac{0,5\tau_{cr}A_g}{\gamma_{a1}}",
-                    f"τcr={p.get('tau_cr_kn_cm2', '—')} kN/cm²; Lv={p.get('Lv_cm', '—')} cm; VRd={p.get('V_Rd_kn', '—')} kN")
-            else:
-                add("Resistência ao cisalhamento", r"V_{Rd}=2V_{Rd,alma},\quad V_{Rd,alma}=\begin{cases}0,6f_yht/\gamma,&h/t\leq1,08\sqrt{Ek_v/f_y}\\0,65t^2\sqrt{k_vf_yE}/\gamma,&1,08\sqrt{Ek_v/f_y}<h/t\leq1,4\sqrt{Ek_v/f_y}\\0,905Ek_vt^3/(h\gamma),&h/t>1,4\sqrt{Ek_v/f_y}\end{cases}",
-                    f"kv={p.get('kv', '—')}; VRd={p.get('V_Rd_kn', '—')} kN ({p.get('branch', '—')})")
-        elif key == "moment_shear":
-            if memory.get("profile_type") != "Tubular Circular":
-                add("Interação entre momento e cortante", r"\left(\dfrac{M_{Sd}}{M_{Rd}}\right)^2+\left(\dfrac{V_{Sd}}{V_{Rd}}\right)^2\leq1,0",
-                    f"ηMV={item.get('utilization', '—')}")
-        elif key in {"flexao_obliqua", "flexotracao", "flexocompressao"}:
-            if memory.get("profile_type") == "Tubular Circular":
-                interaction_case = p.get("interaction_case", "")
-                if key == "flexao_obliqua":
-                    formula = r"\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0"
-                elif interaction_case.startswith("N/NRd + 8/9"):
-                    formula = r"\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{8}{9}\left(\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\right)\leq1,0"
-                else:
-                    formula = r"\dfrac{N_{Sd}}{2N_{Rd}}+\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0"
-                add("Interação de esforços", formula, f"η={item.get('utilization', '—')}")
-            else:
-                add("Interação de esforços", r"\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{M_{y,Sd}}{M_{y,Rd}}+\dfrac{M_{z,Sd}}{M_{z,Rd}}\leq1,0",
-                    f"η={item.get('utilization', '—')}")
-        elif key == "slenderness":
-            if memory.get("profile_type") == "Tubular Circular":
-                add("Índice de esbeltez recomendado", r"\max\left(\dfrac{K_yL_y}{r_y},\dfrac{K_zL_z}{r_z}\right)\leq200",
-                    f"λy={p.get('lambda_y', '—')}; λz={p.get('lambda_z', '—')}; recomendação=200")
-            else:
-                add("Índice de esbeltez", r"\max\left(\dfrac{K_yL_y}{r_y},\dfrac{K_zL_z}{r_z}\right)\leq200",
-                    f"λy={p.get('lambda_y', '—')}; λz={p.get('lambda_z', '—')}; limite={p.get('compression_limit', '—')}")
-        elif key == "width_thickness":
-            if memory.get("profile_type") == "Tubular Circular":
-                add("Limite D/t", r"\dfrac{D}{t}\leq0,45\dfrac{E}{f_y}",
-                    f"D/t={p.get('D_t', '—')}; limite={p.get('D_t_limit', '—')}")
-            else:
-                add("Limite largura/espessura", r"\left(\dfrac{b}{t}\right)_{max}\leq500",
-                    f"máximo b/t={p.get('b_t', '—')}; limite=500; recomendado=250")
-        elif key == "torsion":
-            add("Resistência à torção", r"T_{Sd}\leq T_{Rd}",
-                f"TRd={p.get('T_Rd_kn_cm', '—')} kN·cm ({p.get('clause', clause)})")
-        elif key == "torsion_interaction":
-            add("Interação com torção", r"\left(\dfrac{N_{Sd}}{N_{Rd}}+\dfrac{M_{Sd}}{M_{Rd}}\right)+\left(\dfrac{V_{Sd}}{V_{Rd}}+\dfrac{T_{Sd}}{T_{Rd}}\right)^2\leq1,0",
-                f"η={item.get('utilization', '—')}")
+        if item.get("critical_combination"):
+            parts.append(f'<p>Combinação: {escape(str(item["critical_combination"]))}</p>')
+        dispensed = (key == "torsion_interaction" and item.get("status") == "not_applicable"
+                     and (item.get("parameters") or {}).get("torque_rd_kn_cm"))
+        if not dispensed and item.get("status") in {"not_checked", "not_applicable"}:
+            status = "Não verificado" if item["status"] == "not_checked" else "Não se aplica"
+            parts.append(f"<p>{status}</p>")
+            if item.get("detail"):
+                parts.append(f'<p>{escape(item["detail"])}</p>')
+        elif not item:
+            parts.append("<p>Pendente</p>")
+        elif key == "moment_shear" and not circular:
+            station = (item.get("parameters") or {}).get("x")
+            position = f' em x = {str(station).replace(".", ",")} m' if station is not None else ""
+            member = escape(str(item.get("critical_member", "")))
+            parts.append(f"<p>Verificações independentes das paredes da barra {member}{position}.</p>")
+        for label, latex, fallback in equations_for(key, item, summary, circular):
+            symbol = latex.split(" = ", 1)[0]
+            parts.append(render_equations(
+                (latex,), fallback, names={symbol: label}, references={symbol: clause},
+            ))
+        if dispensed:
+            parts.append(f'<p><strong>{escape(item["detail"])}</strong></p>')
         return "".join(parts)
 
     @staticmethod

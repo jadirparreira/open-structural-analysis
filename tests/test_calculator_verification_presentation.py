@@ -46,13 +46,20 @@ def test_steel_families_share_the_rolled_verification_card_presentation(app, sec
     formed = section in FORMED_FAMILIES
     tubular = section in TUBULAR_FAMILIES
     assert panel.method_selector.isHidden() == (not formed)
-    assert panel.accordions["slenderness"].isHidden() == (not tubular)
+    assert panel.accordions["slenderness"].isHidden()
     assert panel.accordions["moment_shear"].isHidden() == (not (formed or tubular))
-    assert panel.accordions["width_thickness"].isHidden() == (not tubular)
+    assert panel.accordions["width_thickness"].isHidden()
     assert panel.accordions["torsion"].isHidden() == (not tubular)
     assert panel.accordions["torsion_interaction"].isHidden() == (not tubular)
-    if section == "Tubular Circular":
-        assert panel.accordions["slenderness"].title_label.text() == "Índice de esbeltez recomendado"
+    assert panel.accordions["tension_slenderness"].isHidden()
+    if tubular:
+        visible = sorted((card for card in panel.accordions.values() if not card.isHidden()),
+                         key=panel.layout().indexOf)
+        assert [card.title_label.text() for card in visible] == [
+            "Tração axial", "Compressão axial", "Flexão em y", "Flexão em z", "Torção",
+            "Cortante em y", "Cortante em z", "Flexão oblíqua", "Flexotração",
+            "Flexocompressão", "Cortantes simultâneos", "Interação com torção",
+        ]
     panel.close()
 
 

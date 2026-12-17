@@ -377,6 +377,9 @@ def calculation_memory(model, member_names: tuple[str, ...], *, individual: bool
             **checks,
         }
     if profile_type in TUBULAR_FAMILIES:
+        from osa.verification.tubular_profiles import memorial_checks
+
+        checks = memorial_checks(selected_result)
         section_data = (selected_result or {}).get("section_parameters") or {}
         lengths_m = (selected_result or {}).get("lengths_m") or {}
         material_values = model.materials.get(member.material, ())

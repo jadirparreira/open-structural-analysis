@@ -2428,7 +2428,7 @@ class StructureScene(QWidget):
             if member.detail_subtractions or member.detail_end_cuts
         }
 
-    def detailing_view_solid_meshes(self, model):
+    def detailing_view_solid_meshes(self, model, *, include_member_batch=False):
         """Return the detailing solids, including plate/member subtractions.
 
         The view manager uses this same detailing geometry so its preview and
@@ -2533,6 +2533,9 @@ class StructureScene(QWidget):
                             solids.append((
                                 f"component:{node_name}:{part_name}:{index}", mesh,
                             ))
+            if include_member_batch:
+                # Preserve profile transitions and silhouette sources before triangulation.
+                return tuple(solids), batch
             return tuple(solids)
         finally:
             self._model = old_model

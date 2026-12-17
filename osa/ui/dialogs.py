@@ -427,13 +427,10 @@ class PlateClosureDialog(UnsavedChangesDialog):
         layout.addLayout(row)
 
 
-class MemberSnapSplitDialog(QDialog):
-    """Small confirmation shown before connecting a snap point to a member."""
-
-    def __init__(self, member_name: str, node_label: str = "final", parent=None):
+class _CompactQuestionDialog(QDialog):
+    def __init__(self, title_text: str, question: str, action: str, parent=None, *, cancel_text="Não"):
         super().__init__(parent)
-        self.should_split = False
-        self.setWindowTitle("Ligar à barra")
+        self.setWindowTitle(title_text)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setFixedSize(370, 170)
         self.setStyleSheet(
@@ -449,28 +446,52 @@ class MemberSnapSplitDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(10)
-        title = QLabel("Ligar à barra")
+        title = QLabel(title_text)
         title.setObjectName("dialogTitle")
         layout.addWidget(title)
-        prompt = QLabel(
-            f"Deseja segmentar a barra {member_name} para ligar o nó {node_label} a ele?"
-        )
+        prompt = QLabel(question)
         prompt.setWordWrap(True)
         layout.addWidget(prompt)
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        cancel_button = QPushButton("Não")
-        split_button = QPushButton("Segmentar")
-        split_button.setObjectName("primaryButton")
+        self.buttons = QHBoxLayout()
+        self.buttons.addStretch()
+        cancel_button = QPushButton(cancel_text)
+        action_button = QPushButton(action)
+        action_button.setObjectName("primaryButton")
         cancel_button.clicked.connect(self.reject)
-        split_button.clicked.connect(self._confirm_split)
-        buttons.addWidget(cancel_button)
-        buttons.addWidget(split_button)
-        layout.addLayout(buttons)
+        action_button.clicked.connect(self.accept)
+        self.buttons.addWidget(cancel_button)
+        self.buttons.addWidget(action_button)
+        layout.addLayout(self.buttons)
+
+
+class MemberSnapSplitDialog(_CompactQuestionDialog):
+    """Small confirmation shown before connecting a snap point to a member."""
+
+    def __init__(self, member_name: str, node_label: str = "final", parent=None):
+        super().__init__(
+            "Ligar à barra",
+            f"Deseja segmentar a barra {member_name} para ligar o nó {node_label} a ele?",
+            "Segmentar", parent,
+        )
+        self.should_split = False
+        self.accepted.connect(self._confirm_split)
 
     def _confirm_split(self) -> None:
         self.should_split = True
-        self.accept()
+
+
+class MemorialGenerationDialog(_CompactQuestionDialog):
+    GENERATE_DIRECTLY = 2
+
+    def __init__(self, parent=None):
+        super().__init__(
+            "Gerar memorial", "Deseja configurar o memorial antes de gerá-lo?",
+            "Configurar", parent, cancel_text="Cancelar",
+        )
+        self.setStyleSheet(self.styleSheet() + "QDialog { border-radius: 0px; }")
+        no_button = QPushButton("Não")
+        no_button.clicked.connect(lambda: self.done(self.GENERATE_DIRECTLY))
+        self.buttons.insertWidget(self.buttons.count() - 1, no_button)
 
 
 class SelfweightDialog(QDialog):

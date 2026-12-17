@@ -589,6 +589,11 @@ class ProjectSerializer:
             if isinstance(stored_verifications, dict) and data.get("analysis_axes") == ANALYSIS_AXES
             and not migrated_concrete else {}
         )
+        from osa.verification.tubular_profiles import restore_tube_summary
+
+        for summary in model.verification_results.values():
+            if isinstance(summary, dict) and isinstance(summary.get("section_parameters"), dict):
+                restore_tube_summary(summary)
         # Older formed-section results included rupture at the connection.
         # Keep the structural analysis and invalidate only those design results.
         for key, summary in tuple(model.verification_results.items()):

@@ -7,6 +7,7 @@ from typing import ClassVar
 
 from osa.memorial_data import calculation_memory
 from osa.verification.cold_formed_buckling import FAMILIES, LIPPED
+from osa.verification.tubular_profiles import FAMILIES as TUBULAR_FAMILIES
 
 from .common import *
 
@@ -183,6 +184,7 @@ class CalculationPropertiesPanel(QFrame):
         members = [self.window.model.bars[name] for name in self._member_names]
         sections = {member.section for member in members}
         formed = bool(sections) and sections <= FAMILIES
+        tubular = bool(sections) and sections <= TUBULAR_FAMILIES
         has_unequal_angle = any(
             member.section == "L Formado"
             and (geometry := member.geometry_dict()).get("d") is not None
@@ -211,7 +213,7 @@ class CalculationPropertiesPanel(QFrame):
                 name != "Lt" or sections <= self._LT_SECTIONS
             )
             if name in {"a_web", "An0", "ri_formed", "Lm", "kphi"}:
-                visible = formed
+                visible = formed or (name == "An0" and tubular)
                 if name in {"Lm", "kphi"}:
                     visible = bool(sections) and sections <= LIPPED
                 spin.parentWidget().parentWidget().setVisible(visible)
