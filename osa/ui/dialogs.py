@@ -3981,14 +3981,13 @@ class MemorialSettingsDialog(QDialog):
         navigation = _settings_navigation(self)
         navigation.addItems((
             "Memorial", "Capa", "Objeto", "Descrição", "Geometria", "Referências",
-            "Materiais", "Critérios", "Combinações", "Resultados",
-            "ELU", "ELS", "Quantitativo", "Conclusões", "Anexos",
+            "Materiais", "Critérios", "Ações", "Resultados",
+            "Verificações", "Quantitativo", "Conclusões", "Anexos",
         ))
         navigation.setCurrentRow(0)
         content.addWidget(navigation)
         pages = QStackedWidget(self)
         pages.addWidget(self._build_memorial_settings())
-        self.limit_state_section_checks = {}
         page_builders = (
             ("Capa", self._build_cover_settings, True),
             ("Objeto", self._build_object_settings, True),
@@ -3997,13 +3996,12 @@ class MemorialSettingsDialog(QDialog):
             ("Referências", self._build_references_settings, True),
             ("Materiais", lambda: self._build_empty_memorial_settings("Materiais"), False),
             ("Critérios", lambda: self._build_empty_memorial_settings("Critérios"), False),
-            ("Combinações", self._build_actions_settings, True),
+            ("Ações", self._build_actions_settings, True),
             ("Resultados", self._build_results_settings, True),
-            ("ELU", lambda: self._build_limit_state_settings("ELU"), False),
-            ("ELS", lambda: self._build_limit_state_settings("ELS"), False),
+            ("Verificações", self._build_verification_settings, False),
             ("Quantitativo", lambda: self._build_empty_memorial_settings("Quantitativo de material"), False),
             ("Conclusões", self._build_conclusions_settings, False),
-            ("Anexos", lambda: self._build_empty_memorial_settings("Anexos"), False),
+            ("Anexos", self._build_annex_settings, True),
         )
         for _name, build_page, scrollable in page_builders:
             page = build_page()
@@ -4042,23 +4040,65 @@ class MemorialSettingsDialog(QDialog):
         layout.addStretch(1)
         return page
 
-    def _build_limit_state_settings(self, state: str) -> QWidget:
-        title = {"ELU": "Estado-limite último — ELU", "ELS": "Estado-limite de serviço — ELS"}[state]
+    def _build_verification_settings(self) -> QWidget:
+        page = self._build_empty_memorial_settings("Verificações")
+        layout = page.layout()
+        self.verification_grouped_check = QCheckBox("Agrupar barras", page)
+        self.verification_grouped_check.setChecked(bool(self._cover_settings.get("verification_grouped", False)))
+        self.verification_grouped_check.setToolTip("Usar os grupos de barras na figura, na tabela e nos anexos.")
+        layout.insertWidget(1, self.verification_grouped_check)
+        return page
+
+    def _build_annex_settings(self) -> QWidget:
+        from osa.reports.geometry_options import GEOMETRY_ANNEXES
+
         page = QWidget(self)
         layout = QVBoxLayout(page)
         layout.setContentsMargins(18, 16, 18, 12)
         layout.setSpacing(10)
-        heading = QLabel(title, page)
+        heading = QLabel("Anexos", page)
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
-        check = QCheckBox(f"Exibir seção {state} no memorial", page)
-        check.setChecked(bool(self._cover_settings.get(f"show_{state.lower()}_section", False)))
-        self.limit_state_section_checks[state] = check
-        layout.addWidget(check)
-        hint = QLabel("O conteúdo desta seção ainda não está disponível.", page)
+        self.separate_annexes_check = QCheckBox("Gerar anexos em um único PDF separado", page)
+        self.separate_annexes_check.setChecked(bool(self._cover_settings.get("separate_annexes", False)))
+        layout.addWidget(self.separate_annexes_check)
+        hint = QLabel("Todos os anexos selecionados serão reunidos em um único arquivo na pasta do memorial.", page)
         hint.setObjectName("hint")
         hint.setWordWrap(True)
+        self.separate_annexes_check.toggled.connect(hint.setVisible)
+        hint.setVisible(self.separate_annexes_check.isChecked())
         layout.addWidget(hint)
+
+        def group(title):
+            box = QGroupBox(title, page)
+            box.setObjectName("memorialSettingsGroup")
+            box.setStyleSheet(
+                "QGroupBox#memorialSettingsGroup { border: 0; margin-top: 10px; padding: 8px 0; color: #57606a; }"
+                "QGroupBox#memorialSettingsGroup::title { subcontrol-origin: margin; left: 0; padding: 0; }"
+            )
+            layout.addWidget(box)
+            return QVBoxLayout(box)
+
+        def option(container, label, key, settings):
+            check = QCheckBox(label, container.parentWidget())
+            check.setChecked(bool(settings.get(key, False)))
+            container.addWidget(check)
+            return check
+
+        geometry = group("Geometria")
+        saved = self._cover_settings.get("geometry_annexes", {})
+        self.geometry_annex_checks = {
+            key: option(geometry, label, key, saved) for key, label in GEOMETRY_ANNEXES
+        }
+        self.actions_show_tables_check = option(
+            group("Ações"), "Exibir tabela de ações", "actions_show_tables", self._cover_settings,
+        )
+        self.results_show_tables_check = option(
+            group("Resultados"), "Exibir tabelas de resultados por combinação", "results_show_tables", self._cover_settings,
+        )
+        self.verification_details_check = option(
+            group("Verificações"), "Verificações detalhadas", "verification_details", self._cover_settings,
+        )
         layout.addStretch(1)
         return page
 
@@ -4067,7 +4107,7 @@ class MemorialSettingsDialog(QDialog):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(18, 16, 18, 12)
         layout.setSpacing(10)
-        heading = QLabel("Combinações", page)
+        heading = QLabel("Ações", page)
         heading.setObjectName("dialogTitle")
         layout.addWidget(heading)
         group_style = (
@@ -4113,14 +4153,6 @@ class MemorialSettingsDialog(QDialog):
             self.actions_view_stack.addWidget(card)
         self.actions_view_selector.currentIndexChanged.connect(self.actions_view_stack.setCurrentIndex)
         layout.addWidget(views_group)
-        annexes_group = QGroupBox("Anexos", page)
-        annexes_group.setObjectName("memorialSettingsGroup")
-        annexes_group.setStyleSheet(group_style)
-        annexes_layout = QVBoxLayout(annexes_group)
-        self.actions_show_tables_check = QCheckBox("Exibir tabelas de ações e combinações", annexes_group)
-        self.actions_show_tables_check.setChecked(bool(self._cover_settings.get("actions_show_tables", False)))
-        annexes_layout.addWidget(self.actions_show_tables_check)
-        layout.addWidget(annexes_group)
         layout.addStretch(1)
         return page
 
@@ -4160,6 +4192,26 @@ class MemorialSettingsDialog(QDialog):
             "QGroupBox#memorialSettingsGroup { border: 0; margin-top: 10px; padding: 8px 0; color: #57606a; }"
             "QGroupBox#memorialSettingsGroup::title { subcontrol-origin: margin; left: 0; padding: 0; }"
         )
+        combinations_group = QGroupBox("Combinações", page)
+        combinations_group.setObjectName("memorialSettingsGroup")
+        combinations_group.setStyleSheet(group_style)
+        combinations_layout = QVBoxLayout(combinations_group)
+        self.results_combination_checks = {}
+        model = self._object_model
+        available = {result.load_reference for result in model.analysis_results} if model else set()
+        saved_combinations = self._cover_settings.get("results_combinations", {})
+        if model:
+            for combination in model.load_combinations.values():
+                if (combination.name not in available or
+                        combination.action_group not in (None, model.selected_action_group)):
+                    continue
+                check = QCheckBox(f"{combination.name} — {combination.limit_state}", combinations_group)
+                check.setChecked(saved_combinations.get(combination.name, True))
+                combinations_layout.addWidget(check)
+                self.results_combination_checks[combination.name] = check
+        if not self.results_combination_checks:
+            combinations_layout.addWidget(QLabel("Execute a análise para selecionar combinações.", combinations_group))
+        layout.addWidget(combinations_group)
         views_group = QGroupBox("Vistas", page)
         views_group.setObjectName("memorialSettingsGroup")
         views_group.setStyleSheet(group_style)
@@ -4192,15 +4244,7 @@ class MemorialSettingsDialog(QDialog):
             "padding: 4px 0; color: #57606a; background: transparent; }"
             "QGroupBox#memorialResultsOptionGroup::title { subcontrol-origin: margin; left: 0; padding: 0; }"
         )
-        annexes_group = QGroupBox("Anexos", page)
-        annexes_group.setObjectName("memorialSettingsGroup")
-        annexes_group.setStyleSheet(group_style)
-        annexes_layout = QVBoxLayout(annexes_group)
-        self.results_show_tables_check = QCheckBox("Exibir tabelas de resultados por combinação", annexes_group)
-        self.results_show_tables_check.setChecked(bool(self._cover_settings.get("results_show_tables", False)))
-        annexes_layout.addWidget(self.results_show_tables_check)
-        layout.addWidget(annexes_group)
-        reactions_group = QGroupBox("Reações de apoio — Característica", view_card)
+        reactions_group = QGroupBox("Reações de apoio", view_card)
         reactions_group.setObjectName("memorialResultsOptionGroup")
         reactions_group.setStyleSheet(option_group_style)
         reactions_layout = QVBoxLayout(reactions_group)
@@ -4211,7 +4255,7 @@ class MemorialSettingsDialog(QDialog):
             self._cover_settings.get("results_show_characteristic_reactions", True)
         ))
         self.results_show_characteristic_reactions_check.setToolTip(
-            "Inclui diagramas para cada combinação Característica analisada do grupo ativo, "
+            "Inclui diagramas para cada combinação selecionada e analisada do grupo ativo, "
             "com forças em kN e momentos em kN·m nos eixos globais. "
             "As tabelas seguem a opção Exibir tabelas de resultados por combinação."
         )
@@ -4221,8 +4265,8 @@ class MemorialSettingsDialog(QDialog):
         self.results_bar_diagram_checks = {}
         self.results_plate_diagram_checks = {}
         for title, diagrams, key, controls in (
-            ("Diagrama de barras — ELU", BAR_RESULT_DIAGRAMS, "results_bar_diagrams", self.results_bar_diagram_checks),
-            ("Diagramas de placas — ELU", PLATE_RESULT_DIAGRAMS, "results_plate_diagrams", self.results_plate_diagram_checks),
+            ("Diagrama de barras", BAR_RESULT_DIAGRAMS, "results_bar_diagrams", self.results_bar_diagram_checks),
+            ("Diagramas de placas", PLATE_RESULT_DIAGRAMS, "results_plate_diagrams", self.results_plate_diagram_checks),
         ):
             group = QGroupBox(title, self.results_options_widget)
             group.setObjectName("memorialResultsOptionGroup")
@@ -4237,7 +4281,7 @@ class MemorialSettingsDialog(QDialog):
                 controls[diagram] = check
                 group_layout.addWidget(check)
             options_layout.addWidget(group)
-        deformation_group = QGroupBox("Deformada — ELS", self.results_options_widget)
+        deformation_group = QGroupBox("Deformada", self.results_options_widget)
         deformation_group.setObjectName("memorialResultsOptionGroup")
         deformation_group.setStyleSheet(option_group_style)
         deformation_layout = QVBoxLayout(deformation_group)
@@ -4436,7 +4480,7 @@ class MemorialSettingsDialog(QDialog):
         self.references_automatic_button.setEnabled(bool(self._references_overrides))
 
     def _build_geometry_settings(self) -> QWidget:
-        from osa.reports.geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS, GEOMETRY_ANNEXES
+        from osa.reports.geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS
 
         page = QWidget(self)
         layout = QVBoxLayout(page)
@@ -4449,17 +4493,6 @@ class MemorialSettingsDialog(QDialog):
             "QGroupBox#memorialSettingsGroup { border: 0; margin-top: 10px; padding: 8px 0; color: #57606a; }"
             "QGroupBox#memorialSettingsGroup::title { subcontrol-origin: margin; left: 0; padding: 0; }"
         )
-        annex_group = QGroupBox("Anexos", page)
-        annex_group.setObjectName("memorialSettingsGroup")
-        annex_group.setStyleSheet(group_style)
-        annex_layout = QVBoxLayout(annex_group)
-        annex_settings = self._cover_settings.get("geometry_annexes", {})
-        self.geometry_annex_checks = {}
-        for key, label in GEOMETRY_ANNEXES:
-            check = QCheckBox(label, annex_group)
-            check.setChecked(bool(annex_settings.get(key, False)))
-            self.geometry_annex_checks[key] = check
-            annex_layout.addWidget(check)
         views_group = QGroupBox("Vistas", page)
         views_group.setObjectName("memorialSettingsGroup")
         views_group.setStyleSheet(group_style)
@@ -4531,7 +4564,6 @@ class MemorialSettingsDialog(QDialog):
             self.geometry_scene_controls[name] = {"enabled": enabled, "modes": mode_selectors, "views": checks}
             self.geometry_view_stack.addWidget(card)
         self.geometry_view_selector.currentIndexChanged.connect(self.geometry_view_stack.setCurrentIndex)
-        layout.addWidget(annex_group)
         layout.addStretch(1)
         return page
 
@@ -4710,17 +4742,19 @@ class MemorialSettingsDialog(QDialog):
             "object_exclusions": self.object_exclusions_edit.toPlainText().strip(),
             "object_custom_text": self._object_custom_text,
             "conclusions_text": self.conclusions_edit.toPlainText().strip(),
-            **{f"show_{state.lower()}_section": check.isChecked()
-               for state, check in self.limit_state_section_checks.items()},
             "description_text": self.description_edit.toPlainText().strip(),
             "description_custom_text": self._description_custom_text,
             "references_overrides": dict(self._references_overrides),
             "references_custom_text": self._references_custom_text,
+            "results_combinations": {name: check.isChecked() for name, check in self.results_combination_checks.items()},
             "results_scene_views": copy.deepcopy(self._results_scene_settings),
             **{key: value for key, value in self._results_scene_settings["Completo"].items() if key != "enabled"},
             "results_show_tables": self.results_show_tables_check.isChecked(),
             "results_show_characteristic_reactions": self.results_show_characteristic_reactions_check.isChecked(),
             "geometry_scene_views": geometry_scene_views,
+            "verification_grouped": self.verification_grouped_check.isChecked(),
+            "separate_annexes": self.separate_annexes_check.isChecked(),
+            "verification_details": self.verification_details_check.isChecked(),
             "geometry_annexes": {key: check.isChecked() for key, check in self.geometry_annex_checks.items()},
             "actions_scene_views": actions_scene_views,
             "actions_scene_labels": actions_scene_labels,

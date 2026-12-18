@@ -52,6 +52,15 @@ def test_steel_families_share_the_rolled_verification_card_presentation(app, sec
     assert panel.accordions["torsion"].isHidden() == (not tubular)
     assert panel.accordions["torsion_interaction"].isHidden() == (not tubular)
     assert panel.accordions["tension_slenderness"].isHidden()
+    for key, card in panel.accordions.items():
+        if card.isHidden():
+            continue
+        formed_basis = formed or (tubular and section != "Tubular Circular" and not key.startswith("torsion"))
+        standard = "NBR 14762:2010" if formed_basis else "NBR 8800:2024"
+        assert card.clause.text().startswith(f"{standard} - ")
+        assert card.clause.text().count("NBR") == 1
+    if section == "Tubular Circular":
+        assert panel.accordions["axial_compression"].clause.text() == "NBR 8800:2024 - 5.3.2-5.3.4.3"
     if tubular:
         visible = sorted((card for card in panel.accordions.values() if not card.isHidden()),
                          key=panel.layout().indexOf)

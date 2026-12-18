@@ -164,7 +164,7 @@ def test_l_memorial_documents_mcalc_and_exposes_limitations():
     assert "Cortante em Y — hipótese para cantoneira simples" in html
     assert "MCalc" not in html
     assert "aplicado por analogia" not in html
-    assert "Flexocompressão — critério da ABNT NBR 8800:2024, 5.5.1.2" in html
+    assert "Flexocompressão — critério da ABNT NBR 8800:2024 - 5.5.1.2" in html
     assert "AISC" not in html
     assert r"M_{pl}" in equations
     assert r"M_{Rk}" in equations

@@ -178,6 +178,7 @@ def test_elu_force_figures_precede_one_combined_els_deformation(mixed_results_mo
     stages = []
     tex = builder._results_section(tmp_path / 'fig', stages.append)
     assert tex.count(r'\section{Resultados}') == 1
+    assert r'\begin{minipage}' not in tex
     headings = ('Diagramas de barras — ELU', 'Diagramas de placas — ELU', 'Deformada do modelo — ELS')
     assert [tex.index(heading) for heading in headings] == sorted(tex.index(heading) for heading in headings)
     assert 'ELU outro grupo' not in tex

@@ -39,3 +39,18 @@ def verification_elements(model: StructuralModel) -> tuple[VerificationElement, 
         display_name = f"{custom_name} ({member_name})" if custom_name else member_name
         elements.append(VerificationElement(f"bar:{member_name}", display_name, (member_name,)))
     return tuple(elements)
+
+
+def displayed_verifications(model: StructuralModel, grouped: bool):
+    """Yield each displayed element and its stored VERIFY result, without recalculating."""
+    results = model.verification_results or {}
+    for element in verification_elements(model):
+        result = results.get(element.key) or {}
+        if grouped or not element.is_group:
+            yield element, result
+            continue
+        individual = result.get("individual_results") or {}
+        for name in element.member_names:
+            label = model.verification_element_names.get(name, "").strip()
+            bar = VerificationElement(f"bar:{name}", f"{label} ({name})" if label else name, (name,))
+            yield bar, individual.get(name) or {}

@@ -61,6 +61,7 @@ def test_extremes_preserve_signs_positions_combinations_and_mm(analyzed_model):
     assert plates['Fletor X (Mx)']['P1'].minimum.position == (2, 0, 0)
     assert plate_displacements['P1'].maximum.value == pytest.approx(4)
     text = result_annexes(model)
+    assert r'\pagegoal' not in text and r'\newpage' not in text
     assert 'Inativa' not in text and 'Caso avulso' not in text
     assert 'Combinação Última (ELU)' in text
     assert 'B1 & -30,000 & 2,000 & 10,000 & 0,000' in text
@@ -151,3 +152,96 @@ def test_by_combination_compiles_with_member_and_plate_results(analyzed_model, t
         builder._preamble() + '\\begin{document}\n' + builder._annexes_section() + '\\end{document}',
     ), encoding='utf-8')
     assert compile_latex(source).read_bytes().startswith(b'%PDF')
+
+
+def test_separate_annexes_share_one_pdf_and_only_selected_items_are_exported(analyzed_model, tmp_path, monkeypatch):
+    from osa.reports import structure_report as reports
+
+    def compile_pdf(path, engine):
+        pdf = path.with_suffix('.pdf')
+        pdf.write_bytes(b'%PDF')
+        return pdf
+
+    monkeypatch.setattr(reports, 'compile_latex', compile_pdf)
+    monkeypatch.setattr(reports, 'find_latex_engine', lambda: 'test')
+    monkeypatch.setattr(StructureReportBuilder, '_title_page', lambda *args: '')
+    monkeypatch.setattr(StructureReportBuilder, '_geometry_section', lambda *args: '')
+    monkeypatch.setattr(StructureReportBuilder, '_results_section', lambda *args: '')
+    monkeypatch.setattr(StructureReportBuilder, '_action_model_sections', lambda *args: [r'\subsection{Diagramas}'])
+    options = ReportOptions(
+        separate_annexes=True, geometry_annexes={'nodes_coordinates': True, 'members_connections': True},
+        actions_show_tables=True, results_show_tables=True, verification_details=True,
+    )
+    export = reports.export_structure_report(analyzed_model, tmp_path / 'Obra.pdf', options)
+    assert export.pdf_path.is_file()
+    assert export.annex_pdf_paths == {'Anexos': tmp_path / 'Obra - Anexos.pdf'}
+    assert set(export.annex_tex_paths) == {'Anexos'}
+    assert len(list(tmp_path.glob('*.pdf'))) == 2
+    main = export.tex_path.read_text()
+    assert 'Diagramas' in main and 'Ações consideradas' not in main and r'\appendix' not in main
+    assert 'Resultados por elemento estrutural' in main
+    text = export.annex_tex_paths['Anexos'].read_text()
+    assert text.count(r'\begin{document}') == text.count(r'\end{document}') == 1
+    assert 'Diagramas' not in text and 'Resultados resumidos de barras' in text
+    titles = ['Lista de nós e coordenadas', 'Lista de barras e vinculações', 'Ações',
+              'Resultados por combinação', 'Verificações detalhadas']
+    sections = text.split(r'\clearpage')
+    assert len(sections) == len(titles)
+    for section, title in zip(sections, titles):
+        assert title in section
+    assert export.annex_pdf_paths['Anexos'].read_bytes() == b'%PDF'
+    empty = reports.export_structure_report(analyzed_model, tmp_path / 'Sem.pdf', ReportOptions(separate_annexes=True))
+    assert not empty.annex_pdf_paths and not empty.annex_tex_paths
+    options.separate_annexes = False
+    combined = reports.export_structure_report(analyzed_model, tmp_path / 'Junto.pdf', options)
+    text = combined.tex_path.read_text()
+    assert 'Ações consideradas' in text and 'Verificações detalhadas' in text and 'Lista de nós e coordenadas' in text
+    assert not combined.annex_pdf_paths and not combined.annex_tex_paths
+
+
+
+def test_selected_combinations_control_diagrams_but_not_list_or_annexes(analyzed_model):
+    options = ReportOptions(
+        results_combinations={'Última': False, 'Serviço': True, 'Característica': False},
+        results_show_tables=True,
+    )
+    builder = StructureReportBuilder(analyzed_model, options)
+    assert builder._selected_result_combinations('ELU') == ()
+    assert builder.deformed_combinations() == ('Serviço',)
+    assert builder._selected_result_combinations('CAR') == ()
+    description = builder._results_combinations_section()
+    assert 'Serviço' in description
+    assert 'Última' in description and 'Característica' in description
+    assert 'Inativa' not in description
+    model_group = analyzed_model.selected_action_group
+    analyzed_model.load_combinations['Sem análise'] = LoadCombination('Sem análise', action_group=model_group)
+    assert 'Sem análise' in builder._results_combinations_section()
+    annex = dict(builder._annex_items())['Resultados por combinação']
+    assert 'Serviço' in annex and 'Última' in annex and 'Característica' in annex
+
+
+
+def test_result_diagrams_and_deformations_cover_selected_limit_states(analyzed_model, tmp_path, monkeypatch):
+    from osa.reports import figures, structure_report
+
+    options = ReportOptions(
+        results_combinations={'Característica': True, 'Última': False, 'Serviço': True},
+        results_bar_diagrams={name: name == 'Normal' for name in structure_report.result_figures.BAR_RESULT_DIAGRAMS},
+        results_plate_diagrams={name: False for name in structure_report.result_figures.PLATE_RESULT_DIAGRAMS},
+    )
+    rendered_diagrams = []
+    rendered_deformations = []
+    def render_diagram(model, result, path, diagram):
+        rendered_diagrams.append(result.load_reference)
+        return {'min': 0, 'max': 1, 'unit': 'kN'}
+    def render_deformation(model, result, path, **kwargs):
+        rendered_deformations.append(result.load_reference)
+        return {'scale': 50, 'max_mm': 1}
+    monkeypatch.setattr(structure_report.result_figures, 'render_bar_diagram', render_diagram)
+    monkeypatch.setattr(figures, 'render_deformed_shape', render_deformation)
+    builder = StructureReportBuilder(analyzed_model, options)
+    text = builder._results_section_for_view(tmp_path)
+    assert rendered_diagrams == ['Característica', 'Serviço']
+    assert rendered_deformations == ['Característica', 'Serviço']
+    assert 'Última' not in text
+    assert '— ELU' not in text and '— ELS' not in text

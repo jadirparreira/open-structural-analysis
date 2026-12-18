@@ -32,6 +32,18 @@ def _model(family, geometry, loads=None, length=0.5):
     return model
 
 
+def test_detailed_annex_contains_only_tubular_checks():
+    from osa.reports.memorial_latex import element_annex_body
+
+    model = _model("Tubular Retangular", {"b": 80.0, "h": 120.0, "t": 4.0})
+    model.verification_results = verify_model(model)["results"]
+    body = element_annex_body(calculation_memory(model, ("T1",)))
+    assert "Dados da seção e comprimentos" not in body
+    assert "Propriedades do aço" not in body
+    assert "Hipóteses e escopo" not in body
+    assert "Cortantes simultâneos" in body and r"\displaystyle" in body
+
+
 @pytest.mark.parametrize(("family", "geometry", "standard"), [
     ("Tubular Quadrado", {"b": 100.0, "t": 4.0}, "NBR 14762:2010 e NBR 8800:2024"),
     ("Tubular Retangular", {"b": 80.0, "h": 120.0, "t": 4.0}, "NBR 14762:2010 e NBR 8800:2024"),
@@ -78,6 +90,11 @@ def test_tubular_sections_run_through_their_normative_route_and_render_memorial(
     assert any("0\\,\\%" in eq for eq in latex.values())
     assert family in html
     assert standard in html
+    basis = "NBR 8800:2024 - 5.3.2-5.3.4.3" if family == "Tubular Circular" else "NBR 14762:2010 - 9.7"
+    assert f"Compressão axial · {basis}" in html
+    assert f"({basis})" in html
+    assert "Torção · NBR 8800:2024 - 5.5.2.1" in html
+    assert "NBR 14762:2010 - NBR" not in html
     assert "NBR 8800:2024" in html
     assert "Verificações" in html
 

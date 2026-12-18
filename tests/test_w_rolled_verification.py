@@ -54,6 +54,22 @@ def test_fla_has_its_own_mr_and_memorial_displays_it():
     assert "Mr_fla_kn_cm" not in html
 
 
+def test_detailed_report_annex_reuses_calculator_equations():
+    from osa.reports.structure_report import ReportOptions, StructureReportBuilder
+
+    model = make_w_model({"d": 455.0, "bf": 150.0, "tw": 3.0, "tf": 10.0, "r": 10.0})
+    model.verification_results = verify_model(model)["results"]
+    builder = StructureReportBuilder(model, ReportOptions(verification_details=True))
+    annex = builder._annexes_section()
+    assert r"\subsection{Verificações detalhadas}" in annex
+    assert r"\subsubsection{W1 --- W perfil de teste}" in annex
+    assert "Dados do elemento" not in annex
+    assert "Parâmetros geométricos" not in annex and "Parâmetros materiais" not in annex
+    assert "Torção" in annex
+    assert "M_{r,FLA}" in annex
+    assert "OSA_EQUATION_OBJECT" not in annex and r"\begin{document}" not in annex
+
+
 def test_fla_above_lambda_r_is_not_reported_as_checked():
     model = make_w_model(
         {"d": 1000.0, "bf": 100.0, "tw": 2.0, "tf": 10.0, "r": 10.0},

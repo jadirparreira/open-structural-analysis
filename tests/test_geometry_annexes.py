@@ -122,8 +122,8 @@ def test_plate_edges_detect_real_interfaces_without_self_or_corner_supports(mode
     assert "P1 & 3 & N3 & N4 & Placas: Articulado & Placa P1" not in text
 
 
-def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QGroupBox
+def test_annex_options_are_centralized_and_persist(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QGroupBox, QScrollArea
     from osa.persistence.project_repository import ProjectRepository
     from osa.reports.structure_report import ReportExport
     from osa.ui import structure_report_preview
@@ -131,11 +131,21 @@ def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
 
     app = QApplication.instance() or QApplication([])
     dialog = MemorialSettingsDialog({}, {})
-    assert all(check.isChecked() for check in dialog.geometry_annex_checks.values())
-    groups = [group.title() for group in dialog.findChildren(QGroupBox)]
-    assert groups.index("Anexos") < groups.index("Vistas")
-    dialog.geometry_annex_checks["nodes_coordinates"].setChecked(False)
-    dialog.geometry_annex_checks["plates_restraints"].setChecked(False)
+    assert not dialog.separate_annexes_check.isChecked()
+    page = dialog.separate_annexes_check.parentWidget()
+    assert any(scroll.widget() == page for scroll in dialog.findChildren(QScrollArea))
+    assert [group.title() for group in page.findChildren(QGroupBox)] == [
+        "Geometria", "Combinações", "Resultados", "Verificações",
+    ]
+    assert not any(group.title() == "Anexos" for group in dialog.findChildren(QGroupBox))
+    for check in (*dialog.geometry_annex_checks.values(), dialog.actions_show_tables_check,
+                  dialog.results_show_tables_check, dialog.verification_details_check):
+        assert page.isAncestorOf(check)
+    dialog.geometry_annex_checks["members_connections"].setChecked(True)
+    dialog.separate_annexes_check.setChecked(True)
+    dialog.actions_show_tables_check.setChecked(True)
+    dialog.results_show_tables_check.setChecked(True)
+    dialog.verification_details_check.setChecked(True)
     for controls in dialog.geometry_scene_controls.values():
         controls["enabled"].setChecked(False)
     dialog._save()
@@ -149,6 +159,10 @@ def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
     repository.load(restored, path)
     settings = restored.detailing_data["memorial_cover_settings"]
     reopened = MemorialSettingsDialog({}, settings)
+    assert reopened.separate_annexes_check.isChecked()
+    assert reopened.actions_show_tables_check.isChecked()
+    assert reopened.results_show_tables_check.isChecked()
+    assert reopened.verification_details_check.isChecked()
     assert not reopened.geometry_annex_checks["nodes_coordinates"].isChecked()
     assert not reopened.geometry_annex_checks["plates_restraints"].isChecked()
     assert reopened.geometry_annex_checks["members_connections"].isChecked()
@@ -161,7 +175,14 @@ def test_annex_options_default_to_enabled_and_persist(tmp_path, monkeypatch):
     monkeypatch.setattr(structure_report_preview, "export_structure_report", export)
     worker = structure_report_preview.StructureReportPreviewWorker(restored, cover_settings=settings)
     worker.run()
-    assert captured[0].geometry_annexes == settings["geometry_annexes"]
+    from osa.ui.structure_report_dialog import StructureReportDialog
+    dialog._memorial_cover_settings = settings
+    direct = StructureReportDialog(restored, parent=dialog)
+    for options in (captured[0], direct.options()):
+        assert options.geometry_annexes == settings["geometry_annexes"]
+        assert options.separate_annexes and options.actions_show_tables
+        assert options.results_show_tables and options.verification_details
+    direct.close()
     worker._temporary_directory.cleanup()
     dialog.close()
     reopened.close()

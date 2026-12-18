@@ -57,7 +57,7 @@ def test_catalog_u_profile_without_optional_radii_is_verified():
     memorial = CalculationMemorialDialog._render(
         calculation_memory(model, ("U1",)), {},
     )
-    assert "Torção — ABNT NBR 8800:2024, 5.5.2.3" in memorial
+    assert "Torção — ABNT NBR 8800:2024 - 5.5.2.3" in memorial
     assert "Nenhuma combinação analisada apresentou solicitação de torção" in memorial
 
 

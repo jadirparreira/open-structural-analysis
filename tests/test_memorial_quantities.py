@@ -4,7 +4,7 @@ import pytest
 
 from osa.model import StructuralModel
 from osa.reports.material_quantities import material_quantities
-from osa.reports.structure_report import ReportOptions, StructureReportBuilder
+from osa.reports.structure_report import StructureReportBuilder
 
 
 @pytest.fixture
@@ -37,6 +37,7 @@ def test_material_quantities_use_kg_for_steel_and_m3_for_concrete_and_wood(mater
               for kind in ('Aço', 'Concreto', 'Madeira')}
     assert totals == pytest.approx({'Aço': 785, 'Concreto': 2.4, 'Madeira': 0.38})
     tex = StructureReportBuilder(material_model)._quantities_section()
+    assert r'\pagegoal' not in tex and r'\newpage' not in tex
     assert tex.index(r'\subsection{Aço}') < tex.index(r'\subsection{Concreto}') < tex.index(r'\subsection{Madeira}')
     assert 'Peso (kg)' in tex
     assert 'Comprimento e volume de concreto por perfil' in tex
@@ -72,15 +73,14 @@ def test_quantities_only_show_materials_with_elements_and_preserve_missing_data(
     assert 'não possui barras ou placas' in StructureReportBuilder(model)._quantities_section()
 
 
-def test_verification_sections_are_unavailable_without_results_or_forward_references(material_model):
+def test_verifications_show_failed_and_missing_results(material_model, tmp_path):
     model = material_model
-    model.verification_results = {'B1': {'status': 'checked', 'utilization': 9, 'has_rejected_check': True}}
+    model.verification_results = {'bar:B1': {'status': 'checked', 'utilization': 9, 'has_rejected_check': True}}
     builder = StructureReportBuilder(model)
-    assert builder._ultimate_section() == ''
-    assert builder._service_section() == ''
-    builder = StructureReportBuilder(model, ReportOptions(show_elu_section=True, show_els_section=True))
-    assert builder._ultimate_section() == '\\section{Estado-limite último — ELU}\nNão disponível nesta versão.\n'
-    assert builder._service_section() == '\\section{Estado-limite de serviço — ELS}\nNão disponível nesta versão.\n'
+    tex = builder._verifications_section(tmp_path)
+    assert r'900,0\,\%' in tex and 'Reprovado' in tex
+    assert tex.count('Não verificado') == 2
+    assert (tmp_path / 'verificacoes.pdf').is_file()
     conclusions = builder._conclusions_section()
     assert 'tab:elu' not in conclusions and 'tab:els' not in conclusions
     assert 'sec:els-criterios' not in conclusions

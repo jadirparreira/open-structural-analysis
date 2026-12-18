@@ -33,6 +33,7 @@ from .math_equations import (
     equation_svg,
 )
 from .memorial_docx_export import export_calculation_memorial_docx
+from .verification_references import verification_reference
 
 
 class MemorialExportSuccessDialog(QDialog):
@@ -149,6 +150,7 @@ class CalculationMemorialDialog(QDialog):
         equation_latex: dict[str, str] | None = None,
         verification_sections: dict[str, str] | None = None,
         zero_demand: bool = False,
+        latex_only: bool = False,
     ) -> str:
         from osa.verification.cold_formed import CHECKS, METHODS
         from osa.verification.cold_formed_buckling import FAMILIES
@@ -316,6 +318,14 @@ class CalculationMemorialDialog(QDialog):
             if zero_demand:
                 latex_lines = tuple(line.replace(r"\quad\mathbf{APROVADO}", "") for line in latex_lines)
                 fallback = fallback.removesuffix(" APROVADO")
+            if latex_only:
+                # The report sizes each formula in LaTeX. Avoid rendering thousands of SVGs.
+                markers = []
+                for latex in latex_lines:
+                    marker = f"OSA_EQUATION_OBJECT_{len(equation_latex):04d}_END"
+                    equation_latex[marker] = latex
+                    markers.append(marker)
+                return "<br/>".join(markers)
             rendered_lines = []
             expanded_lines = tuple(
                 part for latex in latex_lines for part in wrap_equation(latex)
@@ -538,7 +548,7 @@ class CalculationMemorialDialog(QDialog):
                 return "5.2.8.1 e 5.3.7.1"
             if variable in {r"\lambda_{0,y}", r"\lambda_{0,z}",
                             r"\chi_y", r"\chi_z", r"\chi_V"}:
-                return "5.3.3.1–.2; 5.5.2.3(d)"
+                return "5.3.3.1-5.3.3.2; 5.5.2.3(d)"
             if variable == r"A_e":
                 return "5.2.3"
             if variable in {r"N_{t,Rd1}", r"N_{t,Rd2}", r"N_{t,Rd}"}:
@@ -567,13 +577,13 @@ class CalculationMemorialDialog(QDialog):
                 return "5.4.3.1.2 e 5.4.3.5"
             if variable in {r"V_{z,Rd}",
                             r"\lambda_Z", r"\lambda_{p,Z}", r"\lambda_{r,Z}"}:
-                return "5.4.3.1.1–1.2"
+                return "5.4.3.1.1-5.4.3.1.2"
             if variable in {r"V_{y,Rd}", r"\lambda_Y", r"\lambda_{p,Y}", r"\lambda_{r,Y}"}:
                 return "5.4.3.5"
             if variable in {r"\eta_{v,Y}"}:
                 return "5.4.3.5"
             if variable in {r"\eta_{v,Z}"}:
-                return "5.4.3.1.1–1.2"
+                return "5.4.3.1.1-5.4.3.1.2"
             if variable in {r"\eta_{ob}", r"\eta_{int}"}:
                 return "5.5.1.2"
             if variable in {r"M_{Rd,max}", r"M_{Rd,max,Z}"}:
@@ -613,7 +623,8 @@ class CalculationMemorialDialog(QDialog):
             for latex_line in latex_lines:
                 variable = latex_line.split(" = ", 1)[0].strip()
                 name = (names or {}).get(variable, equation_names.get(variable, "Equação de verificação"))
-                reference = (references or {}).get(variable, equation_reference(variable))
+                clause = (references or {}).get(variable, equation_reference(variable))
+                reference = verification_reference(memory.get("profile_type"), clause)
                 if named:
                     rendered.append(
                         f'<p style="margin:0 0 2px;color:#57606a">'
@@ -703,7 +714,7 @@ class CalculationMemorialDialog(QDialog):
             slenderness_status = slenderness_summary.get("status")
             slenderness_content = (
                 '<p style="margin:18px 0 12px;color:#57606a;font-weight:700">'
-                'Limite de esbeltez — ABNT NBR 8800:2024, 5.2.8.1 e 5.3.7.1–5.3.7.2</p>'
+                'Limite de esbeltez — ABNT NBR 8800:2024 - 5.2.8.1 e 5.3.7.1-5.3.7.2</p>'
             )
             if slenderness_status == "checked":
                 p = slenderness_summary.get("parameters") or {}
@@ -774,7 +785,7 @@ class CalculationMemorialDialog(QDialog):
                 )
 
         axial_tension_content = (
-            '<p style="margin:18px 0 12px;color:#57606a;font-weight:700">Tração axial — ABNT NBR 8800:2024, 5.2</p>'
+            '<p style="margin:18px 0 12px;color:#57606a;font-weight:700">Tração axial — ABNT NBR 8800:2024 - 5.2</p>'
         )
         if verification.get("status") == "checked":
             ag = parameters.get("Ag_cm2")
@@ -790,7 +801,7 @@ class CalculationMemorialDialog(QDialog):
             axial_tension_content += (
                 f'<p style="margin:0 0 3px;color:#57606a">'
                 f'Força axial resistente de cálculo à tração '
-                f'({escape(equation_reference(variable))})</p>'
+                f'({escape(verification_reference(memory.get("profile_type"), equation_reference(variable)))})</p>'
                 f'{spaced_equations(resistance_lines, named=False)}'
             )
             applied = verification.get("applied_kn")
@@ -838,7 +849,7 @@ class CalculationMemorialDialog(QDialog):
         compression_verification = axial_compression.get("verification") or {}
         compression_parameters = compression_verification.get("parameters", {})
         axial_compression_content = (
-            '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">Compressão axial — ABNT NBR 8800:2024, 5.3</p>'
+            '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">Compressão axial — ABNT NBR 8800:2024 - 5.3</p>'
         )
         if compression_verification.get("status") == "checked" and memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             p = compression_parameters
@@ -1269,14 +1280,14 @@ class CalculationMemorialDialog(QDialog):
         flexion_parameters = flexion_verification.get("parameters", {})
         flexion_y_content = (
             '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">'
-            + ("Flexão em Y — ABNT NBR 8800:2024, 5.4.2.2 e Anexo D, D.2.5</p>"
+            + ("Flexão em Y — ABNT NBR 8800:2024 - 5.4.2.2 e Anexo D, D.2.5</p>"
                if memory.get("profile_type") == "Barra Circular" else
-               "Flexão em Y — ABNT NBR 8800:2024, 5.4 e Anexo D, D.2.5 e Tabela D.1</p>"
+               "Flexão em Y — ABNT NBR 8800:2024 - 5.4 e Anexo D, D.2.5 e Tabela D.1</p>"
                if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"} else
-               "Flexão em Y — ABNT NBR 8800:2024, 5.4.1.1-c e Anexo D, D.2.3</p>"
+               "Flexão em Y — ABNT NBR 8800:2024 - 5.4.1.1-c e Anexo D, D.2.3</p>"
                if memory.get("profile_type") == "T Laminado" else
-               "Flexão em Y — hipótese para cantoneira simples</p>" if memory.get("profile_type") == "L Laminado"
-               else "Flexão em Y — ABNT NBR 8800:2024, 5.4 e Anexo D</p>")
+               "Flexão em Y — hipótese para cantoneira simples (NBR 8800:2024)</p>" if memory.get("profile_type") == "L Laminado"
+               else "Flexão em Y — ABNT NBR 8800:2024 - 5.4 e Anexo D</p>")
         )
         if flexion_verification.get("status") == "checked" and memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             p = flexion_parameters
@@ -1660,12 +1671,12 @@ class CalculationMemorialDialog(QDialog):
         )
         flexion_z_content = (
             '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">'
-            + ("Flexão em Z — ABNT NBR 8800:2024, 5.4.2.2 e Anexo D, D.2.5</p>"
+            + ("Flexão em Z — ABNT NBR 8800:2024 - 5.4.2.2 e Anexo D, D.2.5</p>"
                if memory.get("profile_type") == "Barra Circular" else
-               "Flexão em Z — ABNT NBR 8800:2024, 5.4 e Anexo D, D.2.5 e Tabela D.1</p>" if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada"}
-               else "Flexão em Z — hipótese para cantoneira simples</p>" if memory.get("profile_type") == "L Laminado"
-               else "Flexão em Z — hipótese para seção T</p>" if memory.get("profile_type") == "T Laminado"
-               else f"Flexão em Z — ABNT NBR 8800:2024, 5.4.2.1 e 5.4.2.2; {flexion_z_basis}</p>")
+               "Flexão em Z — ABNT NBR 8800:2024 - 5.4 e Anexo D, D.2.5 e Tabela D.1</p>" if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada"}
+               else "Flexão em Z — hipótese para cantoneira simples (NBR 8800:2024)</p>" if memory.get("profile_type") == "L Laminado"
+               else "Flexão em Z — hipótese para seção T (NBR 8800:2024)</p>" if memory.get("profile_type") == "T Laminado"
+               else f"Flexão em Z — ABNT NBR 8800:2024 - 5.4.2.1 e 5.4.2.2; {flexion_z_basis}</p>")
         )
         if flexion_z_verification.get("status") == "checked" and memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             p = flexion_z_verification.get("parameters", {})
@@ -2031,12 +2042,12 @@ class CalculationMemorialDialog(QDialog):
         shear_y_verification = shear_y.get("verification") or {}
         shear_y_content = (
             '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">'
-            + ("Cortante em Y — ABNT NBR 8800:2024, 5.5.2.3-b</p>"
+            + ("Cortante em Y — ABNT NBR 8800:2024 - 5.5.2.3-b</p>"
                if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"} else
-               "Cortante em Y — ABNT NBR 8800:2024, 5.4.3.3</p>"
+               "Cortante em Y — ABNT NBR 8800:2024 - 5.4.3.3</p>"
                if memory.get("profile_type") == "T Laminado" else
-               "Cortante em Y — hipótese para cantoneira simples</p>" if memory.get("profile_type") == "L Laminado"
-               else "Cortante em Y — ABNT NBR 8800:2024, 5.4.3.5 e 5.4.3.1.1–1.2</p>")
+               "Cortante em Y — hipótese para cantoneira simples (NBR 8800:2024)</p>" if memory.get("profile_type") == "L Laminado"
+               else "Cortante em Y — ABNT NBR 8800:2024 - 5.4.3.5 e 5.4.3.1.1-5.4.3.1.2</p>")
         )
         if shear_y_verification.get("status") == "checked" and memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             p = shear_y_verification.get("parameters", {})
@@ -2226,10 +2237,10 @@ class CalculationMemorialDialog(QDialog):
         shear_z_verification = shear_z.get("verification") or {}
         shear_z_content = (
             '<p style="margin:22px 0 12px;color:#57606a;font-weight:700">'
-            + ("Cortante em Z — ABNT NBR 8800:2024, 5.5.2.3-b</p>" if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"} else
-               "Cortante em Z — hipótese para cantoneira simples</p>" if memory.get("profile_type") == "L Laminado" else
-               "Cortante em Z — hipótese para seção T</p>" if memory.get("profile_type") == "T Laminado"
-               else "Cortante em Z — ABNT NBR 8800:2024, 5.4.3.1.1–1.2</p>")
+            + ("Cortante em Z — ABNT NBR 8800:2024 - 5.5.2.3-b</p>" if memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"} else
+               "Cortante em Z — hipótese para cantoneira simples (NBR 8800:2024)</p>" if memory.get("profile_type") == "L Laminado" else
+               "Cortante em Z — hipótese para seção T (NBR 8800:2024)</p>" if memory.get("profile_type") == "T Laminado"
+               else "Cortante em Z — ABNT NBR 8800:2024 - 5.4.3.1.1-5.4.3.1.2</p>")
         )
         if shear_z_verification.get("status") == "checked" and memory.get("profile_type") in {"Barra Retangular", "Barra Quadrada", "Barra Circular"}:
             p = shear_z_verification.get("parameters", {})
@@ -2420,11 +2431,11 @@ class CalculationMemorialDialog(QDialog):
         def combined_interaction_content(key: str, title: str, mode: str) -> str:
             verification = (memory.get(key, {}).get("verification") or {})
             interaction_basis = (
-                " — critério da ABNT NBR 8800:2024, 5.5.1.2"
+                " — critério da ABNT NBR 8800:2024 - 5.5.1.2"
                 if memory.get("profile_type") == "L Laminado"
-                else " — hipótese com base na ABNT NBR 8800:2024, 5.5.1.2"
+                else " — hipótese com base na ABNT NBR 8800:2024 - 5.5.1.2"
                 if memory.get("profile_type") == "T Laminado"
-                else " — ABNT NBR 8800:2024, 5.5.1.2"
+                else " — ABNT NBR 8800:2024 - 5.5.1.2"
             )
             content = (
                 f'<p style="margin:22px 0 12px;color:#57606a;font-weight:700">'
@@ -2587,7 +2598,7 @@ class CalculationMemorialDialog(QDialog):
                 )
             torsion_content = (
                 '<p style="margin:18px 0 12px;color:#57606a;font-weight:700">'
-                'Torção — ABNT NBR 8800:2024, 5.5.2.3</p>'
+                'Torção — ABNT NBR 8800:2024 - 5.5.2.3</p>'
                 f'<p style="margin:5px 0;color:#57606a">{escape(torsion_message)}</p>'
             )
             notes: list[str] = []
@@ -2606,6 +2617,7 @@ class CalculationMemorialDialog(QDialog):
                 "slenderness": slenderness_content,
                 "axial_tension": axial_tension_content,
                 "axial_compression": axial_compression_content,
+                "torsion": torsion_content,
                 "flexion_y": flexion_y_content,
                 "flexion_z": flexion_z_content,
                 "shear_y": shear_y_content,
@@ -2656,7 +2668,7 @@ class CalculationMemorialDialog(QDialog):
         title, clause, resistance = RULES[key]
         item = memory.get(key) or {}
         parameters = item.get("parameters") or {}
-        reference = item.get("clause", clause)
+        reference = verification_reference(memory.get("profile_type"), item.get("clause") or clause)
         parts = [f"<p><b>{escape(title)} · {escape(reference)}</b></p>"]
         if parameters.get("fallback"):
             parts.append(f"<p>MRD aplicado nesta verificação: {escape(parameters['fallback'])}.</p>")
@@ -2686,6 +2698,7 @@ class CalculationMemorialDialog(QDialog):
 
         circular = memory.get("profile_type") == "Tubular Circular"
         title, clause = (CIRCULAR_RULES if circular else RULES)[key]
+        clause = verification_reference(memory.get("profile_type"), clause)
         item = memory.get(key) or {}
         summary = memory.get("verification_summary") or {}
         parts = [f"<p><b>{escape(title)} · {escape(clause)}</b></p>"]

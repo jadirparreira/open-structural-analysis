@@ -158,3 +158,32 @@ def test_reaction_diagram_has_node_values_units_and_force_or_moment_symbols(mode
     labels = [text.get_text() for text in captured[0].axes[0].texts]
     assert any(label.startswith('N1:') and COMPONENTS[component][2] in label for label in labels)
     assert len(captured[0].axes[0].collections) >= 3
+
+
+def test_reactions_cover_selected_combinations_with_factored_loads(model, tmp_path, monkeypatch):
+    from osa.reports import reaction_figures
+
+    model.load_combinations['Último'] = replace(
+        model.load_combinations['Último'], active_actions=('PP',), factors=(('PP', 1.4),),
+    )
+    calls = []
+
+    def render(model, result, path, component):
+        calls.append((result.load_reference, component))
+        return {'unit': 'kN', 'supports': 1}
+
+    monkeypatch.setattr(reaction_figures, 'render_support_reactions', render)
+    options = ReportOptions(
+        results_show_tables=True,
+        results_combinations={'Característica': False, 'Último': True, 'Serviço': True},
+    )
+    builder = StructureReportBuilder(model, options)
+    text = builder._characteristic_reactions_section(tmp_path)
+    assert r'\subsubsection{Último}' in text
+    assert r'\subsubsection{Serviço}' in text
+    assert r'\subsubsection{Característica}' not in text
+    assert 'Outro grupo' not in text
+    assert text.count('N1 &') == 2
+    assert calls == [(name, component) for name in ('Último', 'Serviço') for component in range(6)]
+    assert 'coeficientes de ponderação diferentes' not in text
+    assert r'\subsection{Reações de apoio}' in text

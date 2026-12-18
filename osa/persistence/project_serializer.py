@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from itertools import product
 from math import floor, isfinite
+import base64
+import hashlib
 import copy
 import math
 from typing import Any
@@ -137,6 +139,11 @@ class ProjectSerializer:
         }
         if model.import_metadata:
             data["import_metadata"] = copy.deepcopy(model.import_metadata)
+        if model.memorial_pdfs and model.memorial_key == model.memorial_input_key():
+            data["memorial_pdfs"] = [
+                {"pdf": base64.b64encode(pdf).decode("ascii"), "sha256": hashlib.sha256(pdf).hexdigest()}
+                for pdf in model.memorial_pdfs
+            ]
         if model.detailing_data:
             data["detailing_data"] = copy.deepcopy(model.detailing_data)
         if thumbnail:
@@ -626,3 +633,24 @@ class ProjectSerializer:
                 if result.model_revision == saved_revision else result
                 for result in model.analysis_results
             ]
+
+        model.memorial_pdfs = self._read_memorial(data.get("memorial_pdfs"))
+        model.memorial_key = model.memorial_input_key() if model.memorial_pdfs else None
+
+    @staticmethod
+    def _read_memorial(records: object) -> tuple[bytes, ...]:
+        """A damaged optional report must never prevent opening the structure."""
+        if not isinstance(records, list) or len(records) not in (1, 2):
+            return ()
+        files = []
+        for record in records:
+            if not isinstance(record, dict):
+                return ()
+            try:
+                pdf = base64.b64decode(record.get("pdf"), validate=True)
+            except (ValueError, TypeError):
+                return ()
+            if not pdf.startswith(b"%PDF-") or hashlib.sha256(pdf).hexdigest() != record.get("sha256"):
+                return ()
+            files.append(pdf)
+        return tuple(files)

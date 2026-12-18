@@ -2,7 +2,7 @@
 
 O documento segue a estrutura de um laudo de verificação estrutural: capa,
 sumário, objeto, descrição, geometria, normas, materiais, critérios de cálculo,
-ações e combinações, resultados, ELU, ELS, quantitativo e conclusões. As
+ações e combinações, resultados, verificações, quantitativo e conclusões. As
 seções são preenchidas com os dados do modelo, da análise e das verificações.
 O ``.tex`` fica editável para o engenheiro complementar o texto.
 """
@@ -22,7 +22,7 @@ import numpy as np
 from osa.domain.scene_views import visible_node_names
 
 from . import figures, result_figures
-from .geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS
+from .geometry_options import DEFAULT_GEOMETRY_VIEWS, GEOMETRY_VIEWS, GEOMETRY_ANNEXES
 from .geometry_annexes import geometry_annexes
 from .action_options import action_model_view, action_scene_settings
 from .action_figures import render_action_model
@@ -72,10 +72,11 @@ class ReportOptions:
     object_exclusions: str = ""
     object_custom_text: str | None = None
     conclusions_text: str = ""
-    show_elu_section: bool = False
-    show_els_section: bool = False
     description_text: str = ""
     description_custom_text: str | None = None
+    verification_grouped: bool = False
+    verification_details: bool = False
+    separate_annexes: bool = False
     geometry_model_mode: str = "analytic"
     geometry_views: tuple[str, ...] = DEFAULT_GEOMETRY_VIEWS
     geometry_scene_views: dict[str, dict] = field(default_factory=dict)
@@ -85,6 +86,7 @@ class ReportOptions:
     model_file: str = ""
     deformed_combinations: tuple[str, ...] | None = None
     deformation_scale: float | None = 50.0
+    results_combinations: dict[str, bool] = field(default_factory=dict)
     results_scene_views: dict[str, dict] = field(default_factory=dict)
     results_bar_diagrams: dict[str, bool] = field(default_factory=dict)
     results_plate_diagrams: dict[str, bool] = field(default_factory=dict)
@@ -108,6 +110,8 @@ class ReportExport:
     pdf_path: Path | None = None
     engine: str | None = None
     error: str | None = None
+    annex_tex_paths: dict[str, Path] = field(default_factory=dict)
+    annex_pdf_paths: dict[str, Path] = field(default_factory=dict)
 
 
 def software_version() -> str:
@@ -184,6 +188,7 @@ class StructureReportBuilder:
     ) -> None:
         self.model = model
         self.options = options or ReportOptions()
+        self.annex_tex_paths: dict[str, Path] = {}
         self.cover_support_mesh = cover_support_mesh
         self.cover_model_image = cover_model_image
         self.results = {result.load_reference: result for result in getattr(model, "analysis_results", ())}
@@ -196,9 +201,9 @@ class StructureReportBuilder:
 
     def deformed_combinations(self) -> tuple[str, ...]:
         if self.options.deformed_combinations is not None:
-            eligible = set(_service_combinations(self.model))
+            eligible = set(self._selected_result_combinations())
             return tuple(name for name in self.options.deformed_combinations if name in eligible)
-        return default_deformed_combinations(self.model)
+        return self._selected_result_combinations()
 
     def _profiles(self) -> dict[tuple[str, str], list]:
         profiles: dict[tuple[str, str], list] = defaultdict(list)
@@ -232,11 +237,31 @@ class StructureReportBuilder:
         parts.append(self._actions_section(figure_folder, notify))
         notify("Gerando resultados")
         parts.append(self._results_section(figure_folder, notify))
-        parts.append(self._ultimate_section())
-        parts.append(self._service_section())
+        notify("Gerando verificações")
+        parts.append(self._verifications_section(figure_folder))
         parts.append(self._quantities_section())
         parts.append(self._conclusions_section())
-        parts.append(self._annexes_section())
+        if self.options.verification_details:
+            notify("Gerando verificações detalhadas")
+        self.annex_tex_paths.clear()
+        if self.options.separate_annexes:
+            sections = []
+            for title, body in self._annex_items():
+                notify(f"Gerando anexo — {title}")
+                sections.append(
+                    r"\refstepcounter{section}" "\n"
+                    f"\\section*{{Anexo \\Alph{{section}} --- {tex_escape(title)}}}\n{body}"
+                )
+            if sections:
+                path = folder / "laudo_anexos.tex"
+                document = "\n".join((
+                    self._preamble(), r"\begin{document}", r"\appendix",
+                    "\n\\clearpage\n".join(sections), r"\end{document}",
+                ))
+                path.write_text(paginate_longtables(document), encoding="utf-8")
+                self.annex_tex_paths["Anexos"] = path
+        else:
+            parts.append(self._annexes_section())
         parts.append(r"\end{document}")
         tex_path = folder / "laudo.tex"
         tex_path.write_text(paginate_longtables("\n".join(parts) + "\n"), encoding="utf-8")
@@ -449,7 +474,7 @@ class StructureReportBuilder:
             )
         return "\n\n".join(parts) + "\n"
 
-    def _actions_section(self, figure_folder: Path | None = None, progress=None) -> str:
+    def _actions_section(self, figure_folder: Path | None = None, progress=None, *, tables_only=False) -> str:
         from osa.services.action_service import ActionService
 
         model = self.model
@@ -463,16 +488,20 @@ class StructureReportBuilder:
             f"{counts.get(item.name, 0) + counts.get(item.abbreviation, 0)}\\\\"
             for item in definitions
         ]
-        action_diagrams = self._action_model_sections(figure_folder, progress)
-        if not self.options.actions_show_tables and not action_diagrams:
+        action_diagrams = [] if tables_only else self._action_model_sections(figure_folder, progress)
+        show_tables = self.options.actions_show_tables and (tables_only or not self.options.separate_annexes)
+        if not show_tables and not action_diagrams:
             return ""
-        parts = ["\\section{Ações e combinações}"]
-        if self.options.actions_show_tables or action_diagrams:
-            parts.append(
-                "As ações e combinações apresentadas correspondem ao grupo de ações selecionado no modelo. "
-                "Sua composição define os cenários de carregamento utilizados na avaliação da resposta estrutural."
-            )
-        if self.options.actions_show_tables:
+        parts = []
+        if not tables_only:
+            parts.append("\\section{Ações}")
+            if group is not None:
+                parts.append(
+                    f"As ações apresentadas correspondem ao grupo de ações {tex_escape(group.name)}."
+                )
+            else:
+                parts.append("Nenhum grupo de ações está selecionado no modelo.")
+        if show_tables:
             parts.append("\\subsection{Ações consideradas}")
             if rows:
                 parts.append(
@@ -484,29 +513,6 @@ class StructureReportBuilder:
             else:
                 parts.append("Nenhuma ação cadastrada no modelo.")
         parts.extend(action_diagrams)
-        if self.options.actions_show_tables:
-            parts.append("\\subsection{Combinações}")
-            combinations = [item for item in model.load_combinations.values()
-                            if group is not None and item.action_group in (None, group.name)]
-            if not combinations:
-                parts.append("Nenhuma combinação cadastrada para o grupo de ações selecionado.")
-            else:
-                parts.append(
-                    "As expressões das combinações são apresentadas com os fatores "
-                    "$\\gamma$, $\\psi_0$ e $\\psi_1$/$\\psi_2$ já multiplicados:\n"
-                    "\\[F_d = \\sum \\gamma_{g} F_{G,k} + \\gamma_{q1} F_{Q1,k} + \\sum \\gamma_{qj}\\, \\psi_{0j} F_{Qj,k}\\]"
-                )
-                rows = [
-                    f"{tex_escape(item.name)} & {LIMIT_STATE_LABELS.get(item.limit_state, tex_escape(item.limit_state))} & "
-                    f"{combination_expression(model, item)}\\\\"
-                    for item in combinations
-                ]
-                parts.append(
-                    "{\\small\n\\begin{longtable}{llp{0.62\\textwidth}}\n"
-                    "\\caption{Combinações de ações}\\\\\n\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endfirsthead\n"
-                    "\\toprule\nCombinação & Tipo & Expressão\\\\\n\\midrule\n\\endhead\n"
-                    "\\bottomrule\n\\endfoot\n" + "\n".join(rows) + "\n\\end{longtable}\n}"
-                )
         return "\n".join(parts) + "\n"
 
     def _action_model_sections(self, figure_folder: Path | None, progress=None) -> list[str]:
@@ -515,21 +521,7 @@ class StructureReportBuilder:
         if figure_folder is None or not (self.model.bars or getattr(self.model, "plates", {})):
             return []
         service = ActionService(self.model)
-        combination = self.model.load_combinations.get(self.options.actions_active_combination or "")
-        eligible = [
-            item for item in self.model.load_combinations.values()
-            if item.action_group in (None, self.model.selected_action_group)
-        ]
-        if combination not in eligible:
-            analyzed = {result.load_reference for result in getattr(self.model, "analysis_results", ())}
-            combination = next((item for item in eligible if item.name in analyzed), None)
-        if combination is None and eligible:
-            combination = eligible[0]
-        if combination is None:
-            return []
-        group = self.model.action_groups.get(combination.action_group or "")
-        if group is None:
-            group = service.templates().get(combination.action_group or self.model.selected_action_group)
+        group = service.selected_group()
         if group is None:
             return []
         view_settings = action_scene_settings(
@@ -539,26 +531,8 @@ class StructureReportBuilder:
         if not enabled_views:
             return []
 
-        parts = [
-            "\\subsection{Modelo analítico para a combinação ativa}",
-            f"Combinação considerada: {tex_escape(combination.name)} "
-            f"({combination_expression(self.model, combination)}).",
-        ]
-        if self.options.results_show_tables and getattr(self.model, "analysis_results", ()):
-            parts.append(
-                "Os esforços resultantes por elemento são apresentados nos anexos "
-                "\\emph{Resultados resumidos de barras} e "
-                "\\emph{Resultados resumidos de placas}."
-            )
-        terms = combination_terms(self.model, combination)
-        definitions = {item.abbreviation: item for item in group.actions}
-        definitions.update({item.name: item for item in group.actions})
-        for action_index, (action_key, factor) in enumerate(terms, start=1):
-            if abs(factor) <= 1e-12:
-                continue
-            definition = definitions.get(action_key)
-            if definition is None:
-                continue
+        parts = ["\\subsection{Modelo analítico das ações}"]
+        for action_index, definition in enumerate(group.actions, start=1):
             case_names = {definition.name, definition.abbreviation}
             grouped_actions = {
                 action_name: action for action_name, action in self.model.actions.items()
@@ -579,7 +553,7 @@ class StructureReportBuilder:
                 stem = f"acao_{action_index:02d}_vista_{view_index:02d}"
                 path = figure_folder / f"{stem}.pdf"
                 if progress:
-                    progress(f"Gerando modelo analítico com {definition.name}: {combination.name} — {view_name}")
+                    progress(f"Gerando modelo analítico com {definition.name} — {view_name}")
                 rendered = render_action_model(
                     visible_model, path, view=figures.VIEWS["iso"],
                     show_labels=self.options.actions_scene_labels.get(view_name, True),
@@ -592,7 +566,7 @@ class StructureReportBuilder:
                     "\\begin{figure}[H]\\centering\n"
                     f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
                     f"\\caption{{Modelo analítico com a ação {tex_escape(definition.name)} "
-                    f"da combinação {tex_escape(combination.name)} — vista {tex_escape(view_name)}.}}\n"
+                    f"— vista {tex_escape(view_name)}.}}\n"
                     "\\end{figure}"
                 )
         return parts
@@ -615,15 +589,33 @@ class StructureReportBuilder:
         ]
         return "\\section{Modelo e critérios de cálculo}\n" + "\n\n".join(paragraphs) + "\n"
 
-    def _ultimate_section(self) -> str:
-        if not self.options.show_elu_section:
-            return ""
-        return "\\section{Estado-limite último — ELU}\nNão disponível nesta versão.\n"
+    def _verifications_section(self, figure_folder: Path) -> str:
+        from .verification_report import verification_section
 
-    def _service_section(self) -> str:
-        if not self.options.show_els_section:
-            return ""
-        return "\\section{Estado-limite de serviço — ELS}\nNão disponível nesta versão.\n"
+        return verification_section(self.model, figure_folder, self.options.verification_grouped)
+
+    def _selected_result_combinations(self, limit_state: str | None = None) -> tuple[str, ...]:
+        return tuple(
+            name for name in _result_combinations(self.model, limit_state)
+            if self.options.results_combinations.get(name, True)
+        )
+
+    def _results_combinations_section(self) -> str:
+        combinations = [
+            combination for combination in self.model.load_combinations.values()
+            if combination.action_group in (None, self.model.selected_action_group)
+        ]
+        if not combinations:
+            return "\\subsection{Combinações consideradas}\nNenhuma combinação cadastrada para o grupo de ações ativo.\n"
+        lines = ["\\subsection{Combinações consideradas}"]
+        for combination in combinations:
+            name = combination.name
+            label = LIMIT_STATE_LABELS.get(combination.limit_state, combination.limit_state)
+            lines.append(
+                f"\\noindent {tex_escape(name)} ({tex_escape(label)}): "
+                f"{combination_expression(self.model, combination)}.\\\\"
+            )
+        return "\n".join(lines) + "\n"
 
     def _results_section(self, figure_folder: Path, progress=None) -> str:
         from .result_options import result_model_view, result_scene_settings
@@ -631,13 +623,14 @@ class StructureReportBuilder:
         if not getattr(self.model, "analysis_results", ()):
             return (
                 "\\section{Resultados}\n"
-                "A análise estrutural não foi executada.\n"
+                + self._results_combinations_section()
+                + "A análise estrutural não foi executada.\n"
             )
 
         if not self.options.results_scene_views:
             body = self._results_section_for_view(figure_folder, progress).removeprefix("\\section{Resultados}\n")
             reactions = self._characteristic_reactions_section(figure_folder, progress)
-            content = "\n".join(part for part in (body, reactions) if part)
+            content = "\n".join(part for part in (self._results_combinations_section(), body, reactions) if part)
             return "\\section{Resultados}\n" + content if content else ""
         settings = result_scene_settings(self.model, {"results_scene_views": self.options.results_scene_views})
         enabled = [(name, values) for name, values in settings.items() if values["enabled"]]
@@ -668,28 +661,30 @@ class StructureReportBuilder:
                     force_parts.append(body)
         deformation_parts = [builder._deformed_section(figure_folder) for builder in builders]
         reactions = self._characteristic_reactions_section(figure_folder, progress)
-        content = "\n".join(part for part in [*force_parts, *deformation_parts, reactions] if part)
+        content = "\n".join(part for part in [self._results_combinations_section(), *force_parts, *deformation_parts, reactions] if part)
         return "\\section{Resultados}\n" + content + "\n" if content else ""
 
-    def _characteristic_reactions_section(self, figure_folder: Path | None = None, progress=None) -> str:
-        """Draw CAR reactions once; include numerical tables only when enabled."""
+    def _characteristic_reactions_section(self, figure_folder: Path | None = None, progress=None, *, tables_only=False) -> str:
+        """Present support reactions for the selected combinations."""
         from .reaction_figures import COMPONENTS, render_support_reactions, support_reactions
         if not self.options.results_show_characteristic_reactions:
             return ""
-        parts = [r"\subsection{Reações de apoio — Característica}"]
+        parts = [r"\subsection{Reações de apoio}"]
         names = tuple(
-            name for name in _result_combinations(self.model, "CAR")
+            name for name in (
+                _result_combinations(self.model) if tables_only
+                else self._selected_result_combinations()
+            )
             if self.results[name].model_revision == self.model.revision
         )
         if not names:
             parts.append(
-                "Não há resultados atualizados de combinações características do grupo de ações ativo. "
-                "Defina uma combinação Característica e execute a análise para apresentar as reações."
+                "Não há resultados atualizados das combinações selecionadas para apresentar as reações."
             )
             return "\n".join(parts) + "\n"
         parts.append(
-            "As reações abaixo correspondem às combinações características indicadas, sem majoração "
-            "pelos coeficientes de ponderação das ações. Forças em kN e momentos em kN·m, nos eixos "
+            "As reações abaixo correspondem às combinações indicadas, com os respectivos coeficientes "
+            "de ponderação das ações. Forças em kN e momentos em kN·m, nos eixos "
             "globais X, Y e Z, aplicados nos respectivos nós de apoio. Os valores representam as ações "
             "dos apoios sobre a estrutura; as ações da estrutura sobre a fundação têm sinais opostos. "
             "Os esforços são concomitantes da mesma combinação, sem formar uma envoltória "
@@ -703,15 +698,6 @@ class StructureReportBuilder:
             combination = self.model.load_combinations[name]
             parts.append(f"\\subsubsection{{{tex_escape(name)}}}\n")
             parts.append(f"Combinação: {combination_expression(self.model, combination)}.\n")
-            gamma = dict(combination.factors)
-            if any(not np.isclose(gamma.get(action, 1.0), 1.0, rtol=0, atol=1e-12)
-                   for action, _factor in combination_terms(self.model, combination)):
-                parts.append(
-                    "Esta combinação está classificada como característica, mas contém coeficientes "
-                    "de ponderação diferentes de 1,00. As reações não são apresentadas como valores "
-                    "característicos; revise os coeficientes e execute novamente a análise."
-                )
-                continue
             reactions = support_reactions(self.model, self.results[name])
             if not reactions:
                 parts.append("Não há reações de apoio disponíveis para esta combinação.")
@@ -731,14 +717,14 @@ class StructureReportBuilder:
                         f"— {tex_escape(name)}, eixos globais.}}\n\\end{{figure}}"
                     )
                 parts.extend(diagrams)
-            if not self.options.results_show_tables:
+            if not self.options.results_show_tables or (self.options.separate_annexes and not tables_only):
                 continue
             rows = [
                 tex_escape(node_name) + " & "
                 + " & ".join(number(round(value, 3) or 0.0, 3) for value in values) + r"\\"
                 for node_name, _point, values in reactions
             ]
-            caption = tex_escape(f"Reações características de apoio — {name}")
+            caption = tex_escape(f"Reações de apoio — {name}")
             parts.append(
                 "{\\small\n\\setlength{\\tabcolsep}{4pt}\n"
                 "\\begin{longtable}{lrrrrrr}\n"
@@ -756,10 +742,10 @@ class StructureReportBuilder:
         if not (bars_enabled or plates_enabled or self.options.results_show_deformation):
             return ""
         parts = ["\\section{Resultados}"]
-        names = _result_combinations(self.model, "ELU")
+        names = self._selected_result_combinations()
         for family, heading, diagrams, render in (
-            ("barras", "Diagramas de barras — ELU", result_figures.BAR_RESULT_DIAGRAMS, result_figures.render_bar_diagram),
-            ("placas", "Diagramas de placas — ELU", result_figures.PLATE_RESULT_DIAGRAMS, result_figures.render_plate_diagram),
+            ("barras", "Diagramas de barras", result_figures.BAR_RESULT_DIAGRAMS, result_figures.render_bar_diagram),
+            ("placas", "Diagramas de placas", result_figures.PLATE_RESULT_DIAGRAMS, result_figures.render_plate_diagram),
         ):
             if family_filter is not None and family != family_filter:
                 continue
@@ -782,7 +768,7 @@ class StructureReportBuilder:
                     combination_parts.append(
                         "\\begin{figure}[H]\\centering\n"
                         f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
-                        f"\\caption{{{tex_escape(diagram)} de {family} — {tex_escape(name)}{self._result_view_suffix()} (ELU). "
+                        f"\\caption{{{tex_escape(diagram)} de {family} — {tex_escape(name)}{self._result_view_suffix()}. "
                         f"Mín.: {unit(info['min'], tex_escape(info['unit']), 3)}; "
                         f"máx.: {unit(info['max'], tex_escape(info['unit']), 3)}.}}\n\\end{{figure}}"
                     )
@@ -795,11 +781,12 @@ class StructureReportBuilder:
                                if family == "barras" else "Os valores nodais são apresentados com média por placa.")
                         )
                         prefix = f"\\subsection{{{heading}{self._result_view_suffix()}}}\n{introduction}\n" + prefix
-                    family_parts.extend(_paired_result_figures(combination_parts, prefix=prefix))
+                    family_parts.append(prefix)
+                    family_parts.extend(combination_parts)
             parts.extend(family_parts)
         if not names and ((bars_enabled and family_filter in (None, "barras"))
                           or (plates_enabled and family_filter in (None, "placas"))):
-            parts.append("Não há resultados de combinações ELU do grupo de ações ativo para apresentar.")
+            parts.append("Não há resultados das combinações selecionadas para apresentar.")
         if include_deformation:
             parts.append(self._deformed_section(figure_folder))
         return "\n".join(parts) + "\n"
@@ -811,10 +798,10 @@ class StructureReportBuilder:
     def _deformed_section(self, figure_folder: Path) -> str:
         if not self.options.results_show_deformation:
             return ""
-        parts = [f"\\subsection{{Deformada do modelo — ELS{self._result_view_suffix()}}}"]
+        parts = [f"\\subsection{{Deformada do modelo{self._result_view_suffix()}}}"]
         names = self.deformed_combinations()
         if not names:
-            parts.append("Não há resultados de combinações ELS do grupo de ações ativo para apresentar.")
+            parts.append("Não há resultados das combinações selecionadas para apresentar.")
             return "\n".join(parts) + "\n"
         rendered = []
         for index, name in enumerate(names, start=1):
@@ -836,18 +823,16 @@ class StructureReportBuilder:
             f"análise, {scale_text}. {plate_text}A escala de cores dá o "
             "deslocamento total de cada ponto das barras e placas, em mm."
         )
-        view_figures = []
         for name, path, info in rendered:
             combination = self.model.load_combinations.get(name)
             expression = f" ({combination_expression(self.model, combination)})" if combination else ""
             scale = f", escala {number(info['scale'], 0)}" if len(scales) > 1 else ""
-            view_figures.append(
+            parts.append(
                 "\\begin{figure}[H]\\centering\n"
                 f"\\includegraphics[width=\\textwidth,height=0.34\\textheight,keepaspectratio]{{fig/{path.name}}}\n"
                 f"\\caption{{Deformada para {tex_escape(name)}{expression}{self._result_view_suffix()} -- máx. "
                 f"{unit(info['max_mm'], 'mm', 1)}{scale}}}\n\\end{{figure}}"
             )
-        parts.extend(_paired_result_figures(view_figures))
         return "\n".join(parts) + "\n"
 
     def _geometry_section(self, figure_folder: Path) -> str:
@@ -938,13 +923,35 @@ class StructureReportBuilder:
             parts.insert(1, tex_escape(introduction) + "\n")
         return "\n".join(parts) + "\n"
 
-    def _annexes_section(self) -> str:
+    def _annex_items(self):
         from .result_annexes import result_annexes
+        from .verification_report import verification_annex
 
-        tables = "\n".join(filter(None, (
-            geometry_annexes(self.model, self.options.geometry_annexes),
-            result_annexes(self.model) if self.options.results_show_tables else "",
-        )))
+        separate = self.options.separate_annexes
+        for key, title in GEOMETRY_ANNEXES:
+            if self.options.geometry_annexes.get(key):
+                body = geometry_annexes(self.model, {key: True}, include_heading=not separate)
+                if body:
+                    yield title, body
+        if separate and self.options.actions_show_tables:
+            yield "Ações", self._actions_section(tables_only=True)
+        if self.options.results_show_tables:
+            body = result_annexes(self.model)
+            if separate and self.model.analysis_results:
+                reactions = self._characteristic_reactions_section(tables_only=True)
+                if r"\begin{longtable}" in reactions:
+                    body += "\n" + reactions
+            if body:
+                yield "Resultados por combinação", body
+        if self.options.verification_details:
+            body = verification_annex(self.model, self.options.verification_grouped, include_heading=not separate)
+            if body:
+                yield "Verificações detalhadas", body
+
+    def _annexes_section(self) -> str:
+        if self.options.separate_annexes:
+            return ""
+        tables = "\n".join(body for _, body in self._annex_items())
         if not tables:
             return ""
         return "\\clearpage\n\\appendix\n\\section{Anexos}\n" + tables
@@ -974,8 +981,6 @@ class StructureReportBuilder:
             selected = [item for item in items if item.kind == kind]
             if not selected:
                 continue
-            # Reserve space for the heading and the first rows without preventing long tables from splitting.
-            parts.append(r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<6cm\relax\newpage\fi")
             parts.append(f"\\subsection{{{kind}}}")
             families = [
                 ("bar", "Barras", "length_m", "Comprimento (m)", caption),
@@ -989,10 +994,7 @@ class StructureReportBuilder:
                 table, missing = _material_quantity_table(
                     elements, table_caption, heading, decimals, dimension_field, dimension_heading,
                 )
-                parts.extend([
-                    r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<5cm\relax\newpage\fi",
-                    f"\\subsubsection{{{title}}}", table,
-                ])
+                parts.extend([f"\\subsubsection{{{title}}}", table])
                 if missing:
                     parts.append(
                         f"{missing} elementos sem dados suficientes não foram incluídos nos totais. "
@@ -1062,23 +1064,12 @@ def _material_quantity_table(items, caption, heading, decimals, dimension_field,
     return table, missing
 
 
-def _paired_result_figures(figures: list[str], *, prefix: str = "") -> list[str]:
-    """Keep adjacent result figures together so page breaks do not split a pair."""
-    return [
-        "\\par\\noindent\\begin{minipage}{\\textwidth}\n"
-        + (prefix if start == 0 else "")
-        + "\n".join(figures[start:start + 2])
-        + "\n\\end{minipage}\\par"
-        for start in range(0, len(figures), 2)
-    ]
-
-
-def _result_combinations(model, limit_state: str) -> tuple[str, ...]:
+def _result_combinations(model, limit_state: str | None = None) -> tuple[str, ...]:
     """Analyzed combinations of a given limit state within the active action group."""
     available = {result.load_reference for result in getattr(model, "analysis_results", ())}
     return tuple(
         item.name for item in model.load_combinations.values()
-        if item.name in available and item.limit_state == limit_state
+        if item.name in available and (limit_state is None or item.limit_state == limit_state)
         and item.action_group in (None, model.selected_action_group)
     )
 
@@ -1088,8 +1079,8 @@ def _service_combinations(model) -> tuple[str, ...]:
 
 
 def default_deformed_combinations(model) -> tuple[str, ...]:
-    """Combinações ELS do grupo ativo, até o limite de figuras."""
-    return _service_combinations(model)[:MAX_DEFORMED_FIGURES]
+    """Combinações analisadas do grupo ativo."""
+    return _result_combinations(model)
 
 
 def export_structure_report(
@@ -1112,13 +1103,14 @@ def export_structure_report(
     destination = Path(destination)
     as_pdf = destination.suffix.lower() == ".pdf"
     folder = destination.with_name(f"{destination.stem}_latex") if as_pdf else destination.parent
-    tex_path = StructureReportBuilder(
+    builder = StructureReportBuilder(
         model, options, cover_support_mesh=cover_support_mesh,
         cover_model_image=cover_model_image,
-    ).build(folder, progress)
+    )
+    tex_path = builder.build(folder, progress)
     if not as_pdf:
         tex_path = tex_path.replace(destination) if tex_path != destination else tex_path
-    export = ReportExport(tex_path=tex_path)
+    export = ReportExport(tex_path=tex_path, annex_tex_paths=builder.annex_tex_paths)
     if not (as_pdf or compile_pdf):
         return export
     engine = find_latex_engine()
@@ -1133,6 +1125,12 @@ def export_structure_report(
         progress("Compilando o PDF")
     try:
         pdf = compile_latex(tex_path, engine)
+        annexes = {}
+        for title, source in export.annex_tex_paths.items():
+            if progress:
+                progress("Compilando o PDF dos anexos")
+            annexes[title] = compile_latex(source, engine)
+            clean_auxiliary_files(source)
     except LatexCompilationError as exc:
         export.error = str(exc)
         return export
@@ -1142,4 +1140,20 @@ def export_structure_report(
         export.pdf_path = destination
     else:
         export.pdf_path = pdf
+    export.annex_pdf_paths = copy_annex_pdfs(annexes, export.pdf_path)
     return export
+
+
+def copy_annex_pdfs(annexes: dict[str, Path], destination: Path) -> dict[str, Path]:
+    """Name annexes after the selected report without overwriting existing siblings."""
+    saved = {}
+    for title, source in annexes.items():
+        stem = f"{destination.stem} - {title}"
+        path = destination.with_name(stem + ".pdf")
+        index = 2
+        while path.exists():
+            path = destination.with_name(f"{stem} ({index}).pdf")
+            index += 1
+        shutil.copyfile(source, path)
+        saved[title] = path
+    return saved

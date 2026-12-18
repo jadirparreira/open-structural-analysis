@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from osa.reports.structure_report import (
     LIMIT_STATE_LABELS,
-    MAX_DEFORMED_FIGURES,
     ReportOptions,
     default_deformed_combinations,
     export_structure_report,
@@ -62,8 +61,8 @@ class StructureReportDialog(QDialog):
         title.setObjectName("windowTitle")
         layout.addWidget(title)
         hint = QLabel(
-            "Gera um laudo em LaTeX com capa, sumário, ações, combinações, ELU, ELS, "
-            "deformadas e quantitativo, a partir da análise e da verificação atuais."
+            "Gera um laudo em LaTeX com capa, sumário, ações, combinações, verificações, "
+            "deformadas e quantitativo, a partir da análise atual."
         )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -88,12 +87,12 @@ class StructureReportDialog(QDialog):
         form.addRow("Revisão", self.revision_input)
         layout.addLayout(form)
 
-        layout.addWidget(QLabel(f"Deformadas no laudo (até {MAX_DEFORMED_FIGURES})"))
+        layout.addWidget(QLabel("Deformadas no memorial"))
         self.combination_list = QListWidget()
         self.combination_list.setMaximumHeight(150)
         available = {
             item.name for item in model.load_combinations.values()
-            if item.limit_state == "ELS" and item.action_group in (None, model.selected_action_group)
+            if item.action_group in (None, model.selected_action_group)
             and any(result.load_reference == item.name for result in model.analysis_results)
         }
         selected = set(default_deformed_combinations(model))
@@ -110,11 +109,6 @@ class StructureReportDialog(QDialog):
             self.combination_list.addItem(QListWidgetItem("Processe a análise para incluir deformadas."))
             self.combination_list.setEnabled(False)
         layout.addWidget(self.combination_list)
-        if not getattr(model, "verification_results", None):
-            warning = QLabel("A verificação (VERIFY) ainda não foi executada: o ELU sairá sem resultados.")
-            warning.setObjectName("hint")
-            warning.setWordWrap(True)
-            layout.addWidget(warning)
 
         separator = QFrame()
         separator.setFrameShape(QFrame.Shape.HLine)
@@ -146,16 +140,20 @@ class StructureReportDialog(QDialog):
             revision=self.revision_input.text().strip() or "0",
             cover_revision=self.revision_input.text().strip(),
             model_file=self.model_path.name if self.model_path else "",
-            deformed_combinations=combinations[:MAX_DEFORMED_FIGURES],
+            deformed_combinations=combinations,
             deformation_scale=self._deformation_scale,
             conclusions_text=str(self._results_settings.get("conclusions_text", "")),
-            show_elu_section=bool(self._results_settings.get("show_elu_section", False)),
-            show_els_section=bool(self._results_settings.get("show_els_section", False)),
+            results_combinations=dict(self._results_settings.get("results_combinations", {})),
             results_scene_views=dict(self._results_settings.get("results_scene_views", {})),
             results_bar_diagrams=dict(self._results_settings.get("results_bar_diagrams", {})),
             results_plate_diagrams=dict(self._results_settings.get("results_plate_diagrams", {})),
             results_show_deformation=bool(self._results_settings.get("results_show_deformation", True)),
             results_show_tables=bool(self._results_settings.get("results_show_tables", False)),
+            verification_grouped=bool(self._results_settings.get("verification_grouped", False)),
+            separate_annexes=bool(self._results_settings.get("separate_annexes", False)),
+            verification_details=bool(self._results_settings.get("verification_details", False)),
+            geometry_annexes=dict(self._results_settings.get("geometry_annexes", {})),
+            results_show_characteristic_reactions=bool(self._results_settings.get("results_show_characteristic_reactions", True)),
             actions_scene_views=dict(self._results_settings.get("actions_scene_views", {})),
             actions_scene_labels=dict(self._results_settings.get("actions_scene_labels", {})),
             actions_show_tables=bool(self._results_settings.get("actions_show_tables", False)),
@@ -163,7 +161,7 @@ class StructureReportDialog(QDialog):
         )
 
     def _export(self) -> None:
-        suggested = f"Laudo - {self.subject_input.text().strip() or 'estrutura'}.pdf"
+        suggested = f"Memorial de Cálculo - {self.subject_input.text().strip() or 'estrutura'}.pdf"
         if self.model_path:
             suggested = str(self.model_path.with_name(suggested))
         filename, selected_filter = QFileDialog.getSaveFileName(
@@ -189,5 +187,7 @@ class StructureReportDialog(QDialog):
             self.exported_path = export.tex_path
             return
         self.exported_path = export.pdf_path or export.tex_path
-        QMessageBox.information(self, "Laudo estrutural", f"Laudo exportado com sucesso:\n{self.exported_path}")
+        attachments = export.annex_pdf_paths if export.pdf_path else export.annex_tex_paths
+        paths = "\n".join(str(path) for path in (self.exported_path, *attachments.values()))
+        QMessageBox.information(self, "Laudo estrutural", f"Laudo exportado com sucesso:\n{paths}")
         self.accept()

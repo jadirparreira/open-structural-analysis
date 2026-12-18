@@ -582,6 +582,24 @@ def test_element_memorial_html_becomes_latex_sections_tables_and_equations(tmp_p
     assert export.tex_path.read_text(encoding="utf-8").startswith(r"\documentclass")
 
 
+def test_long_equations_wrap_at_full_size(tmp_path):
+    marker = "OSA_EQUATION_OBJECT_0000_END"
+    formula = (
+        r"M_{\ell} = \dfrac{k_{\ell}\cdot\pi^2\cdot E\cdot W_y}{12(1-\nu^2)\cdot(b_w/t)^2}"
+        r" = \dfrac{22,3759\cdot\pi^2\cdot 20000\,\mathrm{kN/cm^2}\cdot140,4885\,\mathrm{cm^3}}"
+        r"{12(1-0^2)\cdot 38,1053^2} = 35612,2962\,\mathrm{kN\,cm} = 356,123\,\mathrm{kN\,m}"
+    )
+    tex = memorial_to_latex(f'<p align="center">{marker}</p>', {marker: formula})
+    assert r"\resizebox" not in tex
+    assert r"$\displaystyle M_{\ell}" in tex
+    assert r"\relpenalty" in tex and r"\binoppenalty" in tex
+    if latex.find_latex_engine():
+        source = tmp_path / "equation.tex"
+        source.write_text(tex, encoding="utf-8")
+        latex.compile_latex(source)
+        assert r"Overfull \hbox" not in source.with_suffix(".log").read_text(errors="replace")
+
+
 def test_memorial_dialog_exports_latex_project(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
 

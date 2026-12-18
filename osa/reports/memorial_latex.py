@@ -89,14 +89,22 @@ def _display_equations(node, equations: dict[str, str]) -> str | None:
     for marker in markers:
         latex = equations.get(marker)
         if latex:
-            # Equações longas (FLT, flexocompressão) são reduzidas para caber na linha.
-            lines.append(
-                "\\resizebox{\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi}{!}"
-                f"{{$\\displaystyle {math_latex(latex)}$}}"
-            )
+            lines.append(f"$\\displaystyle {math_latex(latex)}$")
     if not lines:
         return None
-    return "\\begin{center}\n" + "\\\\[4pt]\n".join(lines) + "\n\\end{center}"
+    # Inline math in display style lets TeX break at outer relations and, as
+    # a second choice, binary operators. Finite glue balances the centered lines.
+    return (
+        r"""\begin{center}
+\leftskip=0pt plus .5\linewidth
+\rightskip=\leftskip
+\relpenalty=10 \binoppenalty=300
+\lineskiplimit=8pt \lineskip=8pt
+\interlinepenalty=10000
+"""
+        + "\n\\par\n".join(lines)
+        + "\n\\end{center}"
+    )
 
 
 def _table(node, equations: dict[str, str]) -> str:
@@ -119,7 +127,7 @@ def _table(node, equations: dict[str, str]) -> str:
     )
 
 
-def _convert(node, equations: dict[str, str], output: list[str]) -> None:
+def _convert(node, equations: dict[str, str], output: list[str], *, annex: bool = False) -> None:
     for child in node.children:
         if isinstance(child, str):
             if child.strip():
@@ -130,10 +138,12 @@ def _convert(node, equations: dict[str, str], output: list[str]) -> None:
             continue  # O título vai para o cabeçalho do documento.
         if tag == "h3":
             title = _SECTION_NUMBER.sub("", _plain_text(child)).strip()
-            output.append(f"\\section{{{tex_escape(title)}}}")
+            heading = "subsubsection*" if annex else "section"
+            output.append(f"\\{heading}{{{tex_escape(title)}}}")
         elif tag == "p":
             if _is_bold(child):
-                output.append(f"\\subsection{{{_inline(child, equations).strip()}}}")
+                heading = "subsubsection*" if annex else "subsection"
+                output.append(f"\\{heading}{{{_inline(child, equations).strip()}}}")
                 continue
             display = _display_equations(child, equations)
             if display:
@@ -147,7 +157,22 @@ def _convert(node, equations: dict[str, str], output: list[str]) -> None:
         elif tag == "table":
             output.append(_table(child, equations))
         else:
-            _convert(child, equations, output)
+            _convert(child, equations, output, annex=annex)
+
+
+def element_annex_body(memory: dict) -> str:
+    """Include only the calculator's verification blocks under the element heading."""
+    from osa.ui.calculation_memorial_dialog import CalculationMemorialDialog
+
+    equations = {}
+    sections = {}
+    CalculationMemorialDialog._render(
+        memory, equation_latex=equations, verification_sections=sections, latex_only=True,
+    )
+    html = "".join(sections.values())
+    body = []
+    _convert(_parse(html), equations, body, annex=True)
+    return "\n\n".join(body)
 
 
 def memorial_to_latex(
@@ -173,6 +198,7 @@ def memorial_to_latex(
     header = f"Memorial de cálculo – {subject}" if subject else "Memorial de cálculo"
     body: list[str] = []
     _convert(root, equation_latex, body)
+    standard_line = "" if "NBR " in title else "ABNT NBR 8800:2024 -- "
     member_line = (
         f"{{\\large Barra{'s' if len(members) > 1 else ''}: {tex_escape(', '.join(members))}\\par}}\n"
         if members else ""
@@ -188,7 +214,7 @@ def memorial_to_latex(
         + f"{{\\LARGE\\bfseries {tex_escape(title)}\\par}}\n\\vspace{{0.4cm}}\n"
         + (f"{{\\Large {tex_escape(element)}\\par}}\n\\vspace{{0.2cm}}\n" if element else "")
         + member_line
-        + f"{{\\small ABNT NBR 8800:2024 -- {issue_date:%d/%m/%Y}\\par}}\n\\end{{center}}\n\\vspace{{0.4cm}}\n"
+        + f"{{\\small {standard_line}{issue_date:%d/%m/%Y}\\par}}\n\\end{{center}}\n\\vspace{{0.4cm}}\n"
         + "\n\n".join(body)
         + "\n\\end{document}\n"
     )

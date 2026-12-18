@@ -1,74 +1,109 @@
-"""Optional ELU/ELS chapters persist and reach both report export paths."""
+"""The verification chapter replaces the former limit-state chapters."""
 import os
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-import pytest
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QStackedWidget
 
 from osa.model import StructuralModel
-from osa.persistence.project_repository import ProjectRepository
 from osa.reports.structure_report import ReportExport, ReportOptions, StructureReportBuilder
+from osa.persistence.project_repository import ProjectRepository
 from osa.ui import structure_report_preview
-from osa.ui.dialogs import MemorialSettingsDialog
 from osa.ui.structure_report_dialog import StructureReportDialog
+from osa.ui.dialogs import MemorialSettingsDialog
 
 
-@pytest.mark.parametrize('show_elu, show_els', [(False, False), (True, False), (False, True), (True, True)])
-def test_limit_state_chapters_persist_and_export_independently(tmp_path, monkeypatch, show_elu, show_els):
+def test_verifications_settings_replace_legacy_sections(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
-    model = StructuralModel()
-    dialog = MemorialSettingsDialog({}, {}, model=model)
-    assert not any(check.isChecked() for check in dialog.limit_state_section_checks.values())
-    dialog.limit_state_section_checks['ELU'].setChecked(show_elu)
-    dialog.limit_state_section_checks['ELS'].setChecked(show_els)
+    legacy = {'show_elu_section': True, 'show_els_section': True}
+    dialog = MemorialSettingsDialog({}, legacy, model=StructuralModel())
+    navigation = dialog.findChild(QListWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+    names = [navigation.item(i).text() for i in range(navigation.count())]
+    assert 'ELU' not in names and 'ELS' not in names
+    index = names.index('Verificações')
+    assert names[index - 1:index + 2] == ['Resultados', 'Verificações', 'Quantitativo']
+    navigation.setCurrentRow(index)
+    page = dialog.findChild(QStackedWidget).currentWidget()
+    assert page.findChild(QLabel, 'dialogTitle').text() == 'Verificações'
+    assert not dialog.verification_grouped_check.isChecked()
+    assert not dialog.verification_details_check.isChecked()
+    dialog.verification_grouped_check.setChecked(True)
+    dialog.verification_details_check.setChecked(True)
     dialog._save()
+    model = StructuralModel()
     model.detailing_data = {'memorial_cover_settings': dialog.result_cover_settings}
-    path = tmp_path / 'secoes.osa'
     repository = ProjectRepository()
+    path = tmp_path / 'project.osa'
     repository.save(model, path)
     restored = StructuralModel()
     repository.load(restored, path)
     settings = restored.detailing_data['memorial_cover_settings']
     reopened = MemorialSettingsDialog({}, settings, model=restored)
-    assert reopened.limit_state_section_checks['ELU'].isChecked() is show_elu
-    assert reopened.limit_state_section_checks['ELS'].isChecked() is show_els
-
+    assert reopened.verification_grouped_check.isChecked()
+    assert reopened.verification_details_check.isChecked()
     captured = []
 
-    def export(_model, destination, options, **_kwargs):
+    def export(_model, destination, options, **kwargs):
         captured.append(options)
-        return ReportExport(tex_path=tmp_path / 'secoes.tex', pdf_path=destination)
+        return ReportExport(tex_path=tmp_path / 'report.tex', pdf_path=destination)
 
     monkeypatch.setattr(structure_report_preview, 'export_structure_report', export)
     worker = structure_report_preview.StructureReportPreviewWorker(restored, cover_settings=settings)
     worker.run()
     assert len(captured) == 1
-    options = captured[0]
-    assert options.show_elu_section is show_elu
-    assert options.show_els_section is show_els
-    parent = QWidget()
-    parent._memorial_cover_settings = settings
-    export_dialog = StructureReportDialog(restored, parent=parent)
-    assert export_dialog.options().show_elu_section is show_elu
-    assert export_dialog.options().show_els_section is show_els
-
-    builder = StructureReportBuilder(restored, options)
-    monkeypatch.setattr(builder, '_title_page', lambda _folder: '')
-    tex = builder.build(tmp_path / 'report').read_text()
-    assert ('\\section{Estado-limite último — ELU}' in tex) is show_elu
-    assert ('\\section{Estado-limite de serviço — ELS}' in tex) is show_els
-    assert '\\section{Resultados}' in tex
-    assert '\\section{Quantitativo de material}' in tex
+    dialog._memorial_cover_settings = settings
+    export_dialog = StructureReportDialog(restored, parent=dialog)
+    for options in (captured[0], export_dialog.options()):
+        assert options.verification_grouped and options.verification_details
     worker._temporary_directory.cleanup()
-    for window in (dialog, reopened, export_dialog, parent):
-        window.close()
+    export_dialog.close()
+    reopened.close()
+    dialog.close()
     app.processEvents()
 
 
-def test_limit_state_chapters_are_hidden_by_default():
-    options = ReportOptions()
-    builder = StructureReportBuilder(StructuralModel(), options)
-    assert not options.show_elu_section and not options.show_els_section
-    assert builder._ultimate_section() == ''
-    assert builder._service_section() == ''
+def test_empty_verifications_chapter_in_report(tmp_path, monkeypatch):
+    builder = StructureReportBuilder(StructuralModel())
+    monkeypatch.setattr(builder, '_title_page', lambda _folder: '')
+    tex = builder.build(tmp_path / 'report').read_text()
+    assert r'\section{Estado-limite último — ELU}' not in tex
+    assert r'\section{Estado-limite de serviço — ELS}' not in tex
+    before, after = tex.split(r'\section{Verificações}')
+    assert r'\section{Resultados}' in before
+    assert 'não possui barras' in after and r'\section{Quantitativo de material}' in after
+
+
+def test_model_table_and_details_use_the_same_elements(tmp_path, monkeypatch):
+    from osa.reports import figures, memorial_latex
+    from osa.verification.utilization_colors import utilization_band_color, UNAVAILABLE_UTILIZATION_COLOR
+
+    model = StructuralModel()
+    for i in range(3):
+        model.add_node(f'N{i}', i, 0, 0)
+    model.add_bar('B1', 'N0', 'N1')
+    model.add_bar('B2', 'N1', 'N2')
+    model.verification_element_groups = [{'name': 'Viga & 1', 'members': ['B1', 'B2']}]
+    group = dict(status='checked', utilization=1.25, critical_check='Flexão', critical_combination='ELU 2',
+                 checks={'axial_tension': {}})
+    group['individual_results'] = {'B1': dict(group, utilization=0.6)}
+    model.verification_results = {'group:B1|B2': group}
+    colors = {}
+    monkeypatch.setattr(figures, 'render_verification_model', lambda model, path, mapping: colors.update(mapping))
+    builder = StructureReportBuilder(model)
+    tex = builder._verifications_section(tmp_path)
+    assert 'Resultados por elemento estrutural' in tex
+    assert 'Combinação & Taxa & Situação' in tex
+    assert r'60,0\,\%' in tex and 'Aprovado' in tex and 'Não verificado' in tex
+    assert r'125,0\,\%' not in tex and 'Verificações detalhadas' not in builder._annexes_section()
+    assert colors == {'B1': utilization_band_color(0.6), 'B2': UNAVAILABLE_UTILIZATION_COLOR}
+    monkeypatch.setattr(memorial_latex, 'element_annex_body', lambda memory: ','.join(memory['members']))
+    builder.options.verification_details = True
+    assert '\nB1\n' in builder._annexes_section()
+    builder = StructureReportBuilder(model, ReportOptions(verification_grouped=True, verification_details=True))
+    tex = builder._verifications_section(tmp_path)
+    assert r'Viga \& 1 (B1, B2)' in tex and r'125,0\,\%' in tex and 'Reprovado' in tex
+    assert 'Flexão & ELU 2' in tex and r'60,0\,\%' not in tex
+    assert colors == dict.fromkeys(('B1', 'B2'), utilization_band_color(1.25))
+    annex = builder._annexes_section()
+    assert 'Verificações detalhadas' in annex and '\nB1,B2' in annex

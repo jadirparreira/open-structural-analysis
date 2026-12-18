@@ -46,6 +46,7 @@ from osa.verification.tubular_profiles import (
 
 from .calculation_memorial_dialog import CalculationMemorialDialog
 from .calculator_selectors import CalculatorSelector
+from .verification_references import verification_reference
 from .math_equations import EQUATION_OBJECT_TYPE, EQUATION_SVG_PROPERTY, SvgEquationObject
 
 _DETAIL_CACHE_LIMIT = 32
@@ -336,7 +337,7 @@ class _CheckAccordion(QFrame):
         self.header = QPushButton(self)
         self.header.setObjectName("calculatorCheckHeader")
         self.header.setCheckable(True)
-        self.header.setFixedHeight(58)
+        self.header.setMinimumHeight(58)
         self.header.setAccessibleName(f"Expandir {title}")
         self.header.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.header.toggled.connect(self._toggle)
@@ -355,8 +356,8 @@ class _CheckAccordion(QFrame):
         top.addWidget(label)
         clause = self.clause = QLabel(reference)
         clause.setObjectName("calculatorCheckReference")
-        top.addWidget(clause)
-        top.addStretch()
+        clause.setWordWrap(True)
+        top.addWidget(clause, 1)
         self.ratio = QLabel("Pendente")
         self.ratio.setObjectName("calculatorCheckRatio")
         top.addWidget(self.ratio)
@@ -669,12 +670,12 @@ class CalculatorVerifications(QFrame):
                 clause = TUBULAR_RULES[key][1]
             else:
                 clause = original_clauses.get(key, "")
-            accordion.clause.setText(clause)
             result = (summary.get("slenderness_summary") or checks.get(key) or {}) if key == "slenderness" else checks.get(key) or {}
             if tubular:
                 result = memory.get(key) or {}
             if formed and result.get("clause"):
-                accordion.clause.setText(result["clause"])
+                clause = result["clause"]
+            accordion.clause.setText(verification_reference(family, clause))
             utilization = result.get("utilization")
             accordion.update_result(memory, result, token)
             prewarm_priority[key] = (

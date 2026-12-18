@@ -11,10 +11,8 @@ def _table(title, headers, columns, rows, note="", *, include_heading=True):
         return ""
     heading = " & ".join(tex_escape(label) for label in headers) + r"\\"
     body = "\n".join(" & ".join(tex_escape(value) for value in row) + r"\\" for row in rows)
-    # Keep the explanation, caption and first result rows together at page breaks.
-    reserve = r"\par\ifdim\dimexpr\pagegoal-\pagetotal\relax<6cm\relax\newpage\fi" + "\n" if not include_heading else ""
     return (
-        reserve + (f"\\subsection{{{tex_escape(title)}}}\n" if include_heading else "")
+        (f"\\subsection{{{tex_escape(title)}}}\n" if include_heading else "")
         + (tex_escape(note) + "\n" if note else "")
         + "{\\small\n"
         "\\setlength{\\tabcolsep}{4pt}\n"
@@ -80,7 +78,7 @@ def _edge_supports(model, plate, index):
     return labels
 
 
-def geometry_annexes(model, enabled=None):
+def geometry_annexes(model, enabled=None, *, include_heading=True):
     enabled = enabled or {}
     output = []
     for key, title in GEOMETRY_ANNEXES:
@@ -199,7 +197,7 @@ def geometry_annexes(model, enabled=None):
                 "Vinculações por aresta nas interfaces com barras ou outras placas. "
                 "Bordas sem elemento de contorno são apresentadas como livres. BR: barra rígida."
             )
-        table = _table(title, headers, columns, rows, note)
+        table = _table(title, headers, columns, rows, note, include_heading=include_heading)
         if table:
             output.append(table)
     return "\n".join(output)

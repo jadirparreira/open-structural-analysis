@@ -227,7 +227,7 @@ def test_formed_checks_visible_with_current_model_demands():
     panel.configure_for(("B1",))
     assert panel.layout().itemAt(1).widget() is panel.accordions["axial_tension"]
     assert panel.verify_button.isEnabled()
-    assert panel.accordions["flexion_y"].clause.text() == "C.4"
+    assert panel.accordions["flexion_y"].clause.text() == "NBR 14762:2010 - C.4"
     assert not panel.accordions["moment_shear"].isHidden()
     requested = []
     panel.verify_requested.connect(lambda names, method: requested.append((names, method)))

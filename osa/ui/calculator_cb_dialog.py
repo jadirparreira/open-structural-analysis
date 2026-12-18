@@ -193,7 +193,7 @@ class CalculatorCbDialog(QDialog):
                 equation = _Equation(latex, fallback, self)
                 equation.setObjectName(f'cbEquation{index + 1}')
                 body.addWidget(equation)
-            note = QLabel('NBR 8800:2024, 5.4.2.3(a). Valores interpolados das amostras da análise. '
+            note = QLabel('NBR 8800:2024 - 5.4.2.3(a). Valores interpolados das amostras da análise. '
                           'Hipóteses: carga na semialtura e contenções compatíveis; confirme-as no projeto. '
                           'Valor informativo: as verificações atuais não são alteradas.')
         else:

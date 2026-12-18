@@ -4,6 +4,7 @@ import logging
 import math
 import shutil
 import threading
+from tempfile import TemporaryDirectory
 import uuid
 from dataclasses import replace
 
@@ -1096,7 +1097,7 @@ class MainWindow(QMainWindow):
             self._ensure_structure_report_preview()
             return
         source = Path(temporary_directory.name) / "Memorial-geral.pdf"
-        suggested_name = f"Laudo - {self.current_path.stem if self.current_path else 'estrutura'}.pdf"
+        suggested_name = f"Memorial de Cálculo - {self.current_path.stem if self.current_path else 'estrutura'}.pdf"
         suggested_path = (
             str(self.current_path.with_name(suggested_name))
             if self.current_path else suggested_name
@@ -1109,31 +1110,55 @@ class MainWindow(QMainWindow):
         destination = Path(filename)
         if destination.suffix.lower() != ".pdf":
             destination = destination.with_suffix(".pdf")
+        from osa.reports.structure_report import copy_annex_pdfs
+
+        annex_pdf = source.with_name(f"{source.stem} - Anexos.pdf")
+        annexes = {"Anexos": annex_pdf} if annex_pdf.is_file() else {}
         try:
             shutil.copyfile(source, destination)
+            saved = copy_annex_pdfs(annexes, destination)
         except OSError as error:
             QMessageBox.warning(
-                self, "Falha ao exportar memorial", f"Não foi possível salvar o PDF.\n\n{error}"
+                self, "Falha ao exportar memorial", f"Não foi possível concluir a exportação.\n\n{error}"
             )
             return
         self.history.append(f"Memorial geral exportado: {escape(str(destination))}")
-        DetailingExportSuccessDialog(self, "Memorial exportado com sucesso").exec()
+        for path in saved.values():
+            self.history.append(f"Anexo exportado: {escape(str(path))}")
+        message = "Memorial exportado com sucesso"
+        if saved:
+            message = "Memorial e anexos exportados com sucesso"
+        DetailingExportSuccessDialog(self, message).exec()
 
     def _structure_report_preview_key(self, *, ignore_results: bool = False) -> tuple:
         return (
-            id(self.model),
-            self.model.revision,
-            self.model.view_revision,
-            self.model.calculation_properties_revision,
-            () if ignore_results else tuple(id(result) for result in getattr(self.model, "analysis_results", ())),
-            () if ignore_results else tuple((name, id(result)) for name, result in self.model.verification_results.items()),
-            self.current_path.name if self.current_path else "",
-            tuple(sorted(self._memorial_cover_settings.items())),
-            self.model.selected_action_group,
-            self.selected_analysis_combination,
-            tuple(str(self.project_sheets_palette._project_settings.get(field, ""))
-                  for field in ("work", "client", "address", "responsible", "crea", "crea_state")),
+            self.model.memorial_input_key(ignore_results=ignore_results),
+            self._memorial_cover_settings.copy(),
+            self.project_sheets_palette._project_settings.copy(),
         )
+
+    _memorial_files = ("Memorial-geral.pdf", "Memorial-geral - Anexos.pdf")
+
+    def _restore_memorial_preview(self) -> None:
+        self.structure_report_preview.pdf_document.close()
+        if self._report_preview_temporary_directory is not None:
+            self._report_preview_temporary_directory.cleanup()
+        self._report_preview_temporary_directory = None
+        self._report_preview_key = None
+        self._report_preview_pending_key = None
+        if self.model.memorial_pdfs:
+            # Loading rebases model revisions and normalizes the editor settings.
+            self.model.detailing_data = self._detailing_state_snapshot()
+            self.model.memorial_key = self.model.memorial_input_key()
+            try:
+                directory = TemporaryDirectory(prefix="opensa-general-report-")
+                for name, content in zip(self._memorial_files, self.model.memorial_pdfs):
+                    (Path(directory.name) / name).write_bytes(content)
+            except OSError:
+                logging.exception("Falha ao restaurar o memorial")
+            else:
+                self._report_preview_temporary_directory = directory
+                self._report_preview_key = self._structure_report_preview_key()
 
     def _cached_memorial_pdf(self, key: tuple) -> Path | None:
         directory = self._report_preview_temporary_directory
@@ -1151,9 +1176,10 @@ class MainWindow(QMainWindow):
         if self._report_preview_thread is not None:
             return
 
+        self._store_detailing_state()
         with self._model_access_lock:
             snapshot = copy.deepcopy(self.model)
-        self._report_preview_pending_key = key
+        self._report_preview_pending_key = self._structure_report_preview_key()
         self.structure_report_preview.show_message("Preparando a visualização do memorial…")
         self._memorial_loading_title.setText("Preparando memorial geral…")
         self._memorial_loading_description.setText("Gerando a visualização inicial do laudo.")
@@ -1196,6 +1222,19 @@ class MainWindow(QMainWindow):
 
     @Slot(object, str)
     def _structure_report_preview_ready(self, temporary_directory, pdf_path: str) -> None:
+        if self._report_preview_pending_key != self._structure_report_preview_key():
+            temporary_directory.cleanup()
+            self._memorial_loading_overlay.hide()
+            return
+        try:
+            main, annex = (Path(temporary_directory.name) / name for name in self._memorial_files)
+            files = (main.read_bytes(),)
+            if annex.is_file():
+                files += (annex.read_bytes(),)
+        except OSError as error:
+            temporary_directory.cleanup()
+            self._structure_report_preview_failed(str(error))
+            return
         self.structure_report_preview.pdf_document.close()
         if self._report_preview_temporary_directory is not None:
             self._report_preview_temporary_directory.cleanup()
@@ -1208,6 +1247,9 @@ class MainWindow(QMainWindow):
             self._report_preview_key = None
             return
         self._report_preview_key = self._report_preview_pending_key
+        self.model.memorial_pdfs = files
+        self.model.memorial_key = self.model.memorial_input_key()
+        self.model.view_revision += 1
 
     @Slot()
     def _structure_report_preview_document_ready(self) -> None:
@@ -1216,6 +1258,8 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _structure_report_preview_failed(self, message: str) -> None:
         self._memorial_loading_overlay.hide()
+        if self._report_preview_pending_key != self._structure_report_preview_key():
+            return
         self.structure_report_preview.show_message(
             "Não foi possível preparar o memorial geral.\n\n" + message
         )
@@ -8192,6 +8236,7 @@ class MainWindow(QMainWindow):
         self.split_member_dialog.hide()
         self.axes_panel.discard()
         self.model.clear()
+        self._restore_memorial_preview()
         self.scene.apply_model_view_state(self.model.scene_visibility)
         self.verification_top_palette.sync_model_view_state()
         for option, visible in self.model.scene_visibility.items():
@@ -8468,6 +8513,7 @@ class MainWindow(QMainWindow):
             self.refresh_action_palette()
             self.refresh_analysis_palette()
             self._project_loading_description.setText("Exibindo a estrutura e os identificadores…")
+            self._restore_memorial_preview()
             self._project_scene_revision = self.model.revision
             self._project_loading_report = report
             self._project_scene_steps = self.scene.render_model_steps(

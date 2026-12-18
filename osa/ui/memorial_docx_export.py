@@ -225,7 +225,8 @@ def export_calculation_memorial_docx(
     normal_style.font.color.rgb = RGBColor.from_string("57606A")
     normal_style._element.rPr.rFonts.set(qn("w:eastAsia"), "Arial")
     document.core_properties.title = "Memorial de cálculo de elemento estrutural"
-    document.core_properties.subject = "Verificações estruturais conforme ABNT NBR 8800"
+    standards = dict.fromkeys(re.findall(r"NBR \d+:\d{4}", html))
+    document.core_properties.subject = " — ".join(("Verificações estruturais", *standards))
     for child in parser.root.children:
         if isinstance(child, _Node):
             _export_node(document, child, equation_latex)

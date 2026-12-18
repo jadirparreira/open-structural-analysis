@@ -85,6 +85,8 @@ class StructuralModel:
         # Proveniência e pendências de conversores externos, persistidas no .osa.
         self.import_metadata: dict = {}
         self.detailing_data: dict = {}
+        self.memorial_pdfs: tuple[bytes, ...] = ()
+        self.memorial_key: tuple | None = None
         self.revision = 0
         self.scene_views: dict[str, set[str]] = {"Completo": set()}
         self.scene_view_hidden_rigid_bars: dict[str, set[str]] = {"Completo": set()}
@@ -92,6 +94,25 @@ class StructuralModel:
         self.active_scene_view = "Completo"
         self.view_revision = 0
         self.scene_visibility = dict(SCENE_VISIBILITY_DEFAULTS)
+
+    def memorial_input_key(self, *, ignore_results: bool = False) -> tuple:
+        """Track report inputs independently of viewport and sheet navigation."""
+        # The editor replaces detailing snapshots as a whole.
+        sheets = dict(self.detailing_data.get("sheets") or {})
+        sheets.pop("active_sheet", None)
+        views = dict(self.detailing_data.get("detail_views") or {})
+        views.pop("preferred_view", None)
+        return (
+            self.revision, self.calculation_properties_revision, self.verification_group_revision,
+            () if ignore_results else tuple(map(id, self.analysis_results)),
+            () if ignore_results else tuple((k, id(v)) for k, v in self.verification_results.items()),
+            self.node_display_names.copy(), self.plate_display_names.copy(),
+            self.verification_element_names.copy(),
+            tuple({name: frozenset(hidden) for name, hidden in mapping.items()}
+                  for mapping in (self.scene_views, self.scene_view_hidden_rigid_bars,
+                                  self.scene_view_hidden_plates)),
+            sheets, views, self.detailing_data.get("memorial_cover_settings"),
+        )
 
     def set_scene_visibility(self, option: str, visible: bool) -> None:
         """Store a geometry display preference with this model."""
@@ -2858,6 +2879,8 @@ class StructuralModel:
         self.references.clear()
         self.import_metadata.clear()
         self.detailing_data.clear()
+        self.memorial_pdfs = ()
+        self.memorial_key = None
         self.nodes.clear(); self.bars.clear(); self.rigid_bars.clear(); self.axes = {axis: () for axis in ("X", "Y", "Z")}
         self.actions.clear(); self.action_groups.clear()
         self.action_group_aliases.clear()

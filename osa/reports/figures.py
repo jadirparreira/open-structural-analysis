@@ -372,7 +372,7 @@ def _deformed_plate_edges(result, scale):
 
 
 def _draw_model_elements(
-    axes, model, view, polylines, plates, *, member_status=None, cover_rendering=True, color_override=None,
+    axes, model, view, polylines, plates, *, member_status=None, cover_rendering=True, color_override=None, member_colors=None,
 ):
     """Shared analytic geometry and element colors for report figures."""
     from matplotlib.collections import LineCollection
@@ -394,7 +394,9 @@ def _draw_model_elements(
     segments, colors = [], []
     for name, line, _ in polylines:
         segments.append(view.project(line[[0, -1]]))
-        if member_status:
+        if member_colors is not None:
+            colors.append(member_colors[name])
+        elif member_status:
             colors.append(STATUS_COLORS.get(member_status.get(name, "none"), "#24292f"))
         else:
             colors.append(
@@ -448,17 +450,18 @@ def _visible_plate_edges(edges, member_lines, plate_polygons, view, line_radius)
     return visible
 
 
-def _draw_result_scale(figure, colormap, value_range, unit):
+def _draw_result_scale(figure, colormap, value_range, unit, *, band_labels=None):
     """The analysis view's discrete vertical spectrum and rounded ends."""
     from matplotlib.patches import FancyBboxPatch
 
     axes = figure.add_axes((0.935, 0.13, 0.025, 0.72))
     axes.set_xlim(0, 1)
     axes.set_ylim(0, 1)
+    count = len(band_labels) if band_labels else len(RESULT_COLOR_STOPS)
     bands = axes.imshow(
-        np.arange(len(RESULT_COLOR_STOPS)).reshape(-1, 1), cmap=colormap,
+        np.arange(count).reshape(-1, 1), cmap=colormap,
         interpolation="nearest", origin="lower", aspect="auto",
-        extent=(0, 1, 0, 1), vmin=0, vmax=len(RESULT_COLOR_STOPS) - 1,
+        extent=(0, 1, 0, 1), vmin=0, vmax=count - 1,
     )
     # Compensate the axes aspect to keep the rounding equal in both directions.
     box = axes.get_window_extent()
@@ -468,14 +471,45 @@ def _draw_result_scale(figure, colormap, value_range, unit):
     )
     bands.set_clip_path(clip)
     axes.set_xticks([])
-    ticks = np.linspace(0, 1, 9)
-    values = np.linspace(*value_range, 9)
-    axes.set_yticks(ticks, labels=[_decimal(value, 3) for value in values], fontsize=6.5, fontweight="normal")
+    if band_labels:
+        ticks = (np.arange(count) + 0.5) / count
+        labels = band_labels
+    else:
+        ticks = np.linspace(0, 1, 9)
+        labels = [_decimal(value, 3) for value in np.linspace(*value_range, 9)]
+    axes.set_yticks(ticks, labels=labels, fontsize=6.5, fontweight="normal")
     axes.tick_params(axis="y", length=0, pad=5)
     for spine in axes.spines.values():
         spine.set_visible(False)
     axes.set_title(unit, fontsize=7, fontweight="normal", pad=5)
     return axes
+
+
+def render_verification_model(model, destination: Path, member_colors: Mapping[str, str]) -> None:
+    import matplotlib
+    from matplotlib.colors import ListedColormap
+    from osa.verification.utilization_colors import (
+        UNAVAILABLE_UTILIZATION_COLOR, UTILIZATION_COLOR_BANDS, UTILIZATION_LIMIT_COLOR,
+    )
+
+    view = default_view(model)
+    members = _member_polylines(model)
+    plates = _plate_polygons(model)
+    lines = [line for _, line, _ in members] + [line for line, _ in plates]
+    projected = np.vstack([view.project(line) for line in lines] or [np.zeros((1, 2))])
+    width, height = np.ptp(projected, axis=0)
+    with matplotlib.rc_context(_RC):
+        figure = _figure(max(0.45, height / width / 0.85 if width else 0.6), max_height_cm=9.0)
+        axes = _setup_axes(figure, projected, colorbar=False)
+        axes.set_position((0.01, 0.04, 0.81, 0.94))
+        _draw_model_elements(axes, model, view, members, plates, member_colors=member_colors, cover_rendering=False)
+        colors = [UNAVAILABLE_UTILIZATION_COLOR, *UTILIZATION_COLOR_BANDS, UTILIZATION_LIMIT_COLOR]
+        labels = ["N/D", *(f"{i}–<{i + 10}" for i in range(0, 100, 10)), "≥100"]
+        _draw_result_scale(figure, ListedColormap(colors), None, "%", band_labels=labels)
+        if view.elevation < 89.0:
+            _draw_triad(figure, view)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        figure.savefig(destination)
 
 
 def render_deformed_shape(

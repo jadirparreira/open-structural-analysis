@@ -107,7 +107,7 @@ def test_plate_result_display_modes_are_staged_until_settings_close(isolated_win
 def test_memorial_switch_generates_after_choice(isolated_window, monkeypatch, settings_button):
     window = isolated_window
     window.palette.toggle_group('Memorial', animate=False)
-    window._memorial_cover_settings['show_elu_section'] = False
+    window._memorial_cover_settings['revision'] = '01'
     events = []
 
     def answer(dialog):
@@ -118,19 +118,19 @@ def test_memorial_switch_generates_after_choice(isolated_window, monkeypatch, se
 
     def edit(dialog):
         events.append('settings')
-        dialog.limit_state_section_checks['ELU'].setChecked(True)
+        dialog.cover_revision_edit.setText('02')
         dialog.findChild(QPushButton, settings_button).click()
         return dialog.result()
 
     def generate():
-        events.append(('generate', window._memorial_cover_settings['show_elu_section']))
+        events.append(('generate', window._memorial_cover_settings['revision']))
 
     monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', answer)
     monkeypatch.setattr(main_window.MemorialSettingsDialog, 'exec', edit)
     monkeypatch.setattr(window, '_ensure_structure_report_preview', generate)
     window.verification_mode_palette._buttons[2].click()
     expected = ['primaryButton', 'settings'] if settings_button else ['primaryButton']
-    assert events == expected + [('generate', settings_button == 'saveMemorialSettings')]
+    assert events == expected + [('generate', '02' if settings_button == 'saveMemorialSettings' else '01')]
     assert window.view_stack.currentWidget() is window.structure_report_preview
 
 
@@ -370,3 +370,78 @@ def test_calculator_sorts_named_elements_first_in_natural_order():
     assert not calculator.member_list.wordWrap()
     calculator.deleteLater()
     app.processEvents()
+
+
+def test_export_memorial_preview_saves_separate_annexes(isolated_window, tmp_path, monkeypatch):
+    window = isolated_window
+    destination = tmp_path / 'Obra.pdf'
+    previous = tmp_path / 'Obra - Anexos.pdf'
+    previous.write_bytes(b'previous')
+    monkeypatch.setattr(main_window.QFileDialog, 'getSaveFileName', lambda *args: (str(destination), ''))
+    monkeypatch.setattr(main_window.DetailingExportSuccessDialog, 'exec', lambda self: None)
+    directory = TemporaryDirectory(dir=tmp_path)
+    with directory as folder:
+        source = tmp_path / folder
+        (source / 'Memorial-geral.pdf').write_bytes(b'main')
+        (source / 'Memorial-geral - Anexos.pdf').write_bytes(b'details')
+        window._report_preview_temporary_directory = directory
+        window._report_preview_key = window._structure_report_preview_key()
+        window.export_structure_report_preview_pdf()
+        assert destination.read_bytes() == b'main'
+        assert previous.read_bytes() == b'previous'
+        assert (tmp_path / 'Obra - Anexos (2).pdf').read_bytes() == b'details'
+
+
+def test_memorial_round_trip_and_invalidation(isolated_window, tmp_path, monkeypatch):
+    from pathlib import Path
+    from PySide6.QtGui import QPainter, QPdfWriter
+    from osa.persistence.project_repository import ProjectRepository
+    from osa.domain import StructuralModel
+
+    window = isolated_window
+    window.palette.toggle_group('Memorial', animate=False)
+    switch = window.verification_mode_palette
+    assert window._cached_memorial_pdf(window._structure_report_preview_key()) is None
+    window._store_detailing_state()
+    directory = TemporaryDirectory(dir=tmp_path)
+    main, annex = (Path(directory.name) / name for name in window._memorial_files)
+    for path in (main, annex):
+        writer = QPdfWriter(str(path))
+        painter = QPainter(writer)
+        painter.drawText(100, 100, path.name)
+        painter.end()
+        del writer
+    original = (main.read_bytes(), annex.read_bytes())
+    window._report_preview_pending_key = window._structure_report_preview_key()
+    window._structure_report_preview_ready(directory, str(main))
+    assert window._cached_memorial_pdf(window._structure_report_preview_key()) == main
+    project = tmp_path / 'teste.osa'
+    repository = ProjectRepository()
+    repository.save(window.model, project)
+    loaded = StructuralModel()
+    repository.load(loaded, project)
+    assert loaded.memorial_pdfs == original
+    window.model.__dict__.update(loaded.__dict__)
+    window._restore_detailing_state()
+    window._restore_memorial_preview()
+    window.current_path = tmp_path / 'renomeado.osa'
+    window.model.view_revision += 1
+    window._store_detailing_state()
+    cached = window._cached_memorial_pdf(window._structure_report_preview_key())
+    assert cached.read_bytes() == original[0]
+    assert cached.with_name(annex.name).read_bytes() == original[1]
+    monkeypatch.setattr(main_window.MemorialGenerationDialog, 'exec', lambda self: pytest.fail('regenerated'))
+    switch._buttons[2].click()
+    switch._buttons[0].click()
+    window.project_sheets_palette._sheet_names.append('Detalhe')
+    window._store_detailing_state()
+    assert window._cached_memorial_pdf(window._structure_report_preview_key()) is None
+    assert 'memorial_pdfs' not in repository.serializer.dump(window.model)
+    data = repository.serializer.dump(loaded)
+    data['memorial_pdfs'][1]['sha256'] = 'corrompido'
+    damaged = StructuralModel()
+    repository.serializer.load_into(damaged, data)
+    assert not damaged.memorial_pdfs
+    assert damaged.bars
+    loaded.update_bar_calculation_property('B1', 'Ly', 3.0)
+    assert 'memorial_pdfs' not in repository.serializer.dump(loaded)
