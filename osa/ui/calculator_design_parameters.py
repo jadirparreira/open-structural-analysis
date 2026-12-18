@@ -107,9 +107,26 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
         self.panel_button.hide()
         self.configure_for(())
 
-    def configure_for(self, member_names):
+    def configure_for(self, member_names, *, group_members=()):
         names = tuple(name for name in member_names if name in self.model.bars)
         self._names = names
+        group_key = f"group:{'|'.join(group_members)}" if len(group_members) > 1 else ""
+        summary = self.model.verification_results.get(f"bar:{names[0]}", {}) if len(names) == 1 else {}
+        if group_key:
+            group_result = self.model.verification_results.get(group_key, {})
+            if not summary:
+                summary = ((group_result.get("individual_results") or {}).get(names[0], {})
+                           if len(names) == 1 else group_result)
+        elif len(names) > 1:
+            summary = self.model.verification_results.get(f"group:{'|'.join(names)}", {})
+        checks = summary.get("checks") or {}
+
+        def calculated_cb(axis):
+            check = checks.get(f"flexion_{axis}") or {}
+            if check.get("status") not in {"checked", "not_applicable"}:
+                return None
+            return (check.get("parameters") or {}).get("Cb")
+
         self.panel_button.hide()
         if names and all(self.model.bars[name].section in FAMILIES for name in names):
             self.fields["Cb"].parentWidget().parentWidget().hide()
@@ -136,8 +153,13 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             pairs = []
             for name in names:
                 overrides = dict(self.model.bars[name].calculation_property_overrides)
-                base = overrides.get("Cb", 1.0)
+                base = overrides.get("Cb")
                 pairs.append((overrides.get("Cby", base), overrides.get("Cbz", base)))
+            if checks:
+                pairs = [(
+                    calculated_cb("y") if calculated_cb("y") is not None else pair[0],
+                    calculated_cb("z") if calculated_cb("z") is not None else pair[1],
+                ) for pair in pairs]
             reference_y_values = [pair[0] for pair in pairs]
             reference_z_values = [pair[1] for pair in pairs]
             self.fields["Cby"].setText(
@@ -155,8 +177,26 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             self.fields["Cmy"].setText(self._uniform(cm_y_values))
             self.fields["Cmz"].setText(self._uniform(cm_z_values))
             self.cb_button.setEnabled(False)
-            self.cb_button.setToolTip("Fatores Cb da NBR 14762. Ajuste em Propriedades de Cálculo.")
+            self.cb_button.setToolTip("Fatores Cb usados nas verificações de flexão de cada eixo.")
             return
+        family = self.model.bars[names[0]].section if names else ""
+        if family in {"Tubular Quadrado", "Tubular Retangular"}:
+            self.fields["Cb"].parentWidget().parentWidget().hide()
+            for axis in ("y", "z"):
+                key = "Cb" + axis
+                self.fields[key].parentWidget().parentWidget().show()
+                value = calculated_cb(axis)
+                if value is None:
+                    overrides = [dict(self.model.bars[name].calculation_property_overrides) for name in names]
+                    values = [item.get(key, item.get("Cb", 1.0)) for item in overrides]
+                    self.fields[key].setText(self._uniform(values))
+                else:
+                    self.fields[key].setText(CalculatorSectionProperties._format(value))
+            for key in ("Cmy", "Cmz"):
+                self.fields[key].parentWidget().parentWidget().hide()
+                self.fields[key].setText("—")
+            return
+
         self.fields["Cb"].parentWidget().parentWidget().show()
         self.fields["Cby"].parentWidget().parentWidget().hide()
         self.fields["Cbz"].parentWidget().parentWidget().hide()
@@ -166,9 +206,19 @@ class CalculatorComplementaryParameters(_PropertiesBlock):
             self.fields[key].setText("—")
         self.labels["Cb"].setText("C<sub>b</sub>")
         self.cb_button.setToolTip("Mostrar cálculo de Cb")
-        self._cb_data = calculator_cb(self.model, names)
-        self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))
-        self.cb_button.setEnabled(bool(names))
+        if family in {"Barra Circular", "Tubular Circular"}:
+            self.fields["Cb"].setText("Não aplicável")
+            self.cb_button.setEnabled(False)
+            self.cb_button.setToolTip("Cb não é utilizado na verificação desta seção.")
+        elif family in {"Barra Retangular", "Barra Quadrada"}:
+            values = [value for axis in ("y", "z") if (value := calculated_cb(axis)) is not None]
+            self.fields["Cb"].setText(self._uniform(values))
+            self.cb_button.setEnabled(False)
+            self.cb_button.setToolTip("Valor utilizado na verificação de flexão governante.")
+        else:
+            self._cb_data = calculator_cb(self.model, names)
+            self.fields["Cb"].setText(CalculatorSectionProperties._format(self._cb_data.get("value")))
+            self.cb_button.setEnabled(bool(names))
 
     def _edit_panel(self):
         current = [dict(self.model.bars[name].calculation_property_overrides) for name in self._names]

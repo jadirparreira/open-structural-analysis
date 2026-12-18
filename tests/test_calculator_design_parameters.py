@@ -125,3 +125,26 @@ def test_mouse_wheel_scrolls_calculator_without_changing_selectors():
         assert scrollbar.value() > 0
     calculator.deleteLater()
     app.processEvents()
+
+
+def test_complementary_cb_uses_axis_values_from_verification():
+    app = QApplication.instance() or QApplication([])
+    model = _model()
+    panel = CalculatorComplementaryParameters(model)
+    for family in ('C Formado', 'Tubular Retangular', 'Barra Retangular'):
+        model.update_bar_section('T1', family)
+        model.verification_results['bar:T1'] = {'checks': {
+            'flexion_y': {'status': 'checked', 'parameters': {'Cb': 1.38}},
+            'flexion_z': {'status': 'checked', 'parameters': {'Cb': 1.72 if family != 'Barra Retangular' else None}},
+        }}
+        panel.configure_for(('T1',))
+        if family == 'Barra Retangular':
+            assert panel.fields['Cb'].text() == '1,38'
+        else:
+            assert panel.fields['Cby'].text() == '1,38'
+            assert panel.fields['Cbz'].text() == '1,72'
+    model.update_bar_section('T1', 'Tubular Circular')
+    panel.configure_for(('T1',))
+    assert panel.fields['Cb'].text() == 'Não aplicável'
+    panel.deleteLater()
+    app.processEvents()

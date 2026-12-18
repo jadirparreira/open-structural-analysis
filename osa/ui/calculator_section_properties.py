@@ -206,7 +206,7 @@ class CalculatorSectionProperties(QFrame):
                 ("t", "t", "mm", "Espessura da chapa"),
                 ("ri", "r<sub>i</sub>", "mm", "Raio interno de dobra usado na verificação"),
             )
-            if "c" in values:
+            if family in {"C Formado", "Z90 Formado", "Cartola Formado"}:
                 dimensions += (("c", "D", "mm", "Comprimento do enrijecedor"),)
             try:
                 radius = dict(member.calculation_property_overrides).get("ri_formed", stored.get("ri", stored["t"]))
@@ -220,6 +220,28 @@ class CalculatorSectionProperties(QFrame):
                     rt=sqrt((iy+iz)/sec.area+float(sec.shear_center@sec.shear_center))/10,
                     Cw=sec.warping/1e6,
                 )
+            except (TypeError, ValueError, KeyError, ArithmeticError):
+                pass
+        elif family in {"Tubular Circular", "Tubular Quadrado", "Tubular Retangular"}:
+            dimension_keys = {
+                "Tubular Circular": (("D", "D", "Diâmetro externo"), ("t", "t", "Espessura")),
+                "Tubular Quadrado": (("b", "b", "Largura externa"), ("t", "t", "Espessura")),
+                "Tubular Retangular": (("b", "b", "Largura externa"), ("h", "h", "Altura externa"),
+                                       ("t", "t", "Espessura")),
+            }[family]
+            dimensions = tuple((key, label, "mm", description) for key, label, description in dimension_keys)
+            try:
+                from osa.verification.tubular_profiles import _tube_section
+                section = _tube_section(member)
+                values.update(
+                    {key: section[f"{key}_mm"] for key in ("b", "h", "t") if section.get(f"{key}_mm") is not None},
+                    area=section["Ag_cm2"], Iy=section["Iy_cm4"], Iz=section["Iz_cm4"],
+                    Wy=section["Wy_cm3"], Wz=section["Wz_cm3"], ry=section["ry_cm"],
+                    rz=section["rz_cm"], rt=section["r0_cm"], It=section["J_cm4"],
+                )
+                if section["D_mm"] is not None:
+                    values["D"] = section["D_mm"]
+                    values["Zy"] = values["Zz"] = section["Zp_cm3"]
             except (TypeError, ValueError, KeyError, ArithmeticError):
                 pass
         elif family in {"W Laminado", "HP Laminado"} and all(key in values for key in ("d", "tf", "r")):
@@ -239,18 +261,31 @@ class CalculatorSectionProperties(QFrame):
                 "L Laminado": {"b", "t"},
                 "T Laminado": {"d", "bf", "tw", "tf"},
             }.get(family, set())
-            dimensions = tuple(field for field in dimensions if field[0] in values or field[0] in expected)
+            expected = {
+                "Barra Circular": {"d"},
+                "Barra Quadrada": {"b"},
+                "Barra Retangular": {"b", "h"},
+            }.get(family, expected)
+            dimensions = tuple(field for field in dimensions if field[0] in expected)
             for key, symbol, description in (
                 ("b", "b", "Largura da seção"), ("h", "h", "Altura da seção"),
                 ("t", "t", "Espessura da seção"), ("D", "D", "Diâmetro externo da seção"),
             ):
-                if key in values or key in expected:
+                if key in expected:
                     dimensions += ((key, symbol, "mm", description),)
         properties = tuple(
             field for field in self._PROPERTIES
             if (field[0] != "Cw" or family not in {"L Laminado", "T Laminado"})
             and (family not in FORMED_FAMILIES or field[0] not in {"Zy", "Zz"})
+            and (family not in {"Tubular Quadrado", "Tubular Retangular"} or field[0] not in {"Zy", "Zz", "Cw"})
+            and (family not in {"Tubular Circular", "Barra Circular", "Barra Quadrada", "Barra Retangular"} or field[0] != "Cw")
         )
+        if family in FORMED_FAMILIES or family.startswith(("Tubular ", "Barra ")):
+            properties = tuple(
+                (key, "r<sub>0</sub>", unit, "Raio polar de giração em torno do centro de torção")
+                if key == "rt" else (key, symbol, unit, description)
+                for key, symbol, unit, description in properties
+            )
         fields = (*dimensions, *properties)
         if fields == self._field_layout:
             for key, field in self.fields.items():

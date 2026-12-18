@@ -362,3 +362,33 @@ def test_l_and_t_dimensions_remain_visible_without_profile(family, dimensions):
     assert all(panel.fields[key] is field for key, field in fields.items())
     calculator.deleteLater()
     app.processEvents()
+
+
+@pytest.mark.parametrize(('family', 'geometry'), [
+    ('Tubular Circular', {'D': 100, 't': 4}),
+    ('Tubular Quadrado', {'b': 100, 't': 4}),
+    ('Tubular Retangular', {'b': 80, 'h': 120, 't': 4}),
+    ('Barra Circular', {'d': 30}),
+    ('Barra Quadrada', {'b': 30}),
+    ('Barra Retangular', {'b': 20, 'h': 40}),
+    ('U Formado', {'d': 100, 'bf': 50, 't': 2}),
+    ('C Formado', {'d': 100, 'bf': 50, 'c': 10, 't': 2}),
+    ('Z Formado', {'d': 100, 'bf': 50, 't': 2}),
+    ('Z90 Formado', {'d': 100, 'bf': 50, 'c': 10, 't': 2}),
+    ('L Formado', {'d': 50, 'bf': 50, 't': 2}),
+    ('Cartola Formado', {'d': 100, 'bf': 60, 'c': 10, 't': 2}),
+])
+def test_nonrolled_section_fields_are_filled_for_valid_geometry(family, geometry):
+    app = QApplication.instance() or QApplication([])
+    model = StructuralModel()
+    model.add_node('N1', 0, 0, 0)
+    model.add_node('N2', 2, 0, 0)
+    model.add_bar('B1', 'N1', 'N2')
+    model.update_bar_section('B1', family)
+    member = model.update_member_profile('B1', family, geometry)
+    panel = CalculatorSectionProperties(model=model)
+    panel.configure_for(member)
+    assert {name for name, field in panel.fields.items() if field.text() == '—'} == set()
+    assert panel.labels['rt'].text() == 'r<sub>0</sub>'
+    panel.deleteLater()
+    app.processEvents()
