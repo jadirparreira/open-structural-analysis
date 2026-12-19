@@ -4365,6 +4365,7 @@ class StructureScene(QWidget):
         self._elastic_support_overlay.follow_section = self._solid_members_visible
         self._member_releases_visible = bool(state.get("member_releases_visible", True))
         self._semirigid_links_visible = bool(state.get("semirigid_links_visible", True))
+        self._elastic_support_overlay.set_visible(self._semirigid_links_visible)
         self._node_supports_visible = bool(state.get("node_supports_visible", True))
         self._node_components_visible = bool(state.get("node_components_visible", True))
 
@@ -8824,7 +8825,8 @@ class StructureScene(QWidget):
                 camera.SetParallelScale(camera.GetParallelScale() * 0.70)
         self.plotter.reset_camera_clipping_range()
         self.plotter.camera_set = True
-        self._zoom_reference_parallel_scale = self._current_parallel_scale()
+        if self._zoom_reference_parallel_scale is None:
+            self._zoom_reference_parallel_scale = self._current_parallel_scale()
         self._update_zoom_dependent_sizes()
         self._update_depth_overlays()
         self._sync_labels()
@@ -8836,7 +8838,9 @@ class StructureScene(QWidget):
         self._set_default_isometric_view()
         self.plotter.camera_set = True
         self.plotter.reset_camera_clipping_range()
-        self._zoom_reference_parallel_scale = self._current_parallel_scale()
+        if self._zoom_reference_parallel_scale is None:
+            self._zoom_reference_parallel_scale = self._current_parallel_scale()
+        self._update_zoom_dependent_sizes()
         self._update_depth_overlays()
         self._sync_labels()
         self._update_coordinate_readout()

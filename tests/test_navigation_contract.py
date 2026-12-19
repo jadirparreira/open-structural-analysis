@@ -540,6 +540,27 @@ def test_semirigid_visibility_toggle_is_independent_from_member_releases(qt_app)
     assert scene._elastic_support_overlay._visible
 
 
+@pytest.mark.parametrize('visible', [False, True])
+def test_restored_symbol_visibility_is_applied_to_rendered_scene(qt_app, visible):
+    scene = StructureScene()
+    model = _sample_model()
+    model.update_node_supports('N1', (True,) * 6)
+    state = dict(model.scene_visibility)
+    state.update(node_supports_visible=visible, member_releases_visible=visible,
+                 semirigid_links_visible=visible, node_components_visible=visible)
+    # Start with the opposite overlay state to simulate switching projects.
+    scene.set_semirigid_links_visible(not visible)
+    scene.apply_model_view_state(state)
+    scene.render_model(model)
+    assert scene._elastic_support_overlay._visible == visible
+    assert bool(scene._support_actor.GetVisibility()) == visible
+    assert scene._member_releases_visible == visible
+    assert scene._node_components_visible == visible
+    if scene._release_actor is not None:
+        assert bool(scene._release_actor.GetVisibility()) == visible
+    scene.plotter.close()
+
+
 def test_action_palette_does_not_rebuild_structural_geometry(qt_app, monkeypatch):
     model = StructuralModel()
     model.add_node("N1", 0.0, 0.0, 0.0)
@@ -741,6 +762,21 @@ def test_framing_ignores_grid_visibility(qt_app):
     without_grid = _camera_pose(scene)
 
     _assert_same_pose(with_grid, without_grid)
+    scene.plotter.close()
+
+
+def test_framing_preserves_line_width_zoom_reference(qt_app):
+    scene = StructureScene()
+    scene.render_model(_sample_model(), preserve_camera=False)
+    reference = scene._zoom_reference_parallel_scale
+    scene.reset_camera()
+    assert scene._zoom_reference_parallel_scale == reference
+    actor = scene._member_line_actor
+    if actor is not None:
+        assert np.isclose(actor.GetProperty().GetLineWidth(),
+                          scene._member_line_width * reference / scene._current_parallel_scale())
+    scene.view_isometric()
+    assert scene._zoom_reference_parallel_scale == reference
     scene.plotter.close()
 
 
