@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pyvista as pv
 import vtk
-from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
@@ -8743,22 +8743,85 @@ class StructureScene(QWidget):
             (start.z + end.z) / 2.0,
         )
 
+    def _framing_viewport(self) -> tuple[float, float, float, float]:
+        """Available viewport rectangle in logical pixels, with a small visual gap."""
+        width, height = max(1, self.plotter.width()), max(1, self.plotter.height())
+        window = self.window()
+        gap = 20.0
+
+        def rect(name: str):
+            widget = getattr(window, name, None)
+            if not isinstance(widget, QWidget) or not widget.isVisible():
+                return None
+            pos = self.plotter.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0)))
+            return pos.x(), pos.y(), widget.width(), widget.height()
+
+        palette = rect("palette")
+        side = max(gap, palette[0] + palette[2] + gap) if palette else gap
+        top = gap
+        for name in ("top_icon_palette", "action_top_palette", "analysis_top_palette",
+                     "verification_top_palette", "calculator_top_palette",
+                     "memorial_top_palette", "detailing_top_palette"):
+            box = rect(name)
+            if box:
+                top = max(top, box[1] + box[3] + gap)
+        command = rect("command_bar")
+        bottom = min(height - gap, command[1] - gap) if command else height - gap
+        # Keep a usable rectangle even in very small or not-yet-shown windows.
+        side = min(side, width * 0.4)
+        top = min(max(0.0, top), height * 0.4)
+        bottom = max(min(height, bottom), height * 0.6)
+        return side, top, width - side, bottom
+
     def reset_camera(self) -> None:
         model = self._scene_filtered_model()
         points = [(node.x, node.y, node.z) for node in model.nodes.values()]
         points.extend(point for plate in model.plates.values() for point in plate.contour)
-        if points:
-            coordinates = np.asarray(points, dtype=float)
-            low = coordinates.min(axis=0)
-            high = coordinates.max(axis=0)
-            bounds = tuple(value for pair in zip(low, high) for value in pair)
-            self.plotter.reset_camera(bounds=bounds)
+        camera = self.plotter.renderer.GetActiveCamera()
+        if points and camera.GetParallelProjection():
+            # Include the actual visible structural meshes, such as member sections
+            # and supports, without including the construction grid or labels.
+            arrays = [np.asarray(points, dtype=float)]
+            actors = (self._member_face_actor, self._member_line_actor,
+                      self._member_fallback_actor, self._rigid_bar_actor,
+                      self._support_actor, *self._plate_actors.values(),
+                      *self._node_component_actors)
+            for actor in actors:
+                if actor is None or not actor.GetVisibility():
+                    continue
+                mesh = actor.GetMapper().GetInput()
+                if mesh is not None and mesh.GetPoints() is not None:
+                    vertices = vtk_to_numpy(mesh.GetPoints().GetData())
+                    if len(vertices):
+                        arrays.append(vertices)
+            coordinates = np.concatenate(arrays)
+            focal = np.asarray(camera.GetFocalPoint(), dtype=float)
+            position = np.asarray(camera.GetPosition(), dtype=float)
+            direction = focal - position
+            direction /= np.linalg.norm(direction)
+            right = np.cross(direction, np.asarray(camera.GetViewUp(), dtype=float))
+            right /= np.linalg.norm(right)
+            up = np.cross(right, direction)
+            projected = (coordinates - focal) @ np.column_stack((right, up))
+            low, high = projected.min(axis=0), projected.max(axis=0)
+            left, top, right_edge, bottom = self._framing_viewport()
+            width, height = max(1, self.plotter.width()), max(1, self.plotter.height())
+            available_width, available_height = right_edge - left, bottom - top
+            # ParallelScale is half the world-space height of the full viewport.
+            scale = max((high[0] - low[0]) * height / (2 * available_width),
+                        (high[1] - low[1]) * height / (2 * available_height), 1e-6)
+            center = (low + high) / 2
+            target_x = (left + right_edge - width) / 2
+            target_y = (height - top - bottom) / 2
+            shift = (center[0] - target_x * 2 * scale / height) * right
+            shift += (center[1] - target_y * 2 * scale / height) * up
+            camera.SetFocalPoint(*(focal + shift))
+            camera.SetPosition(*(position + shift))
+            camera.SetParallelScale(scale)
         else:
             self.plotter.reset_camera()
-        camera = self.plotter.renderer.GetActiveCamera()
-        if camera.GetParallelProjection():
-            # Leave room for member thickness, supports and viewport overlays.
-            camera.SetParallelScale(camera.GetParallelScale() * (1.20 if points else 0.70))
+            if camera.GetParallelProjection():
+                camera.SetParallelScale(camera.GetParallelScale() * 0.70)
         self.plotter.reset_camera_clipping_range()
         self.plotter.camera_set = True
         self._zoom_reference_parallel_scale = self._current_parallel_scale()

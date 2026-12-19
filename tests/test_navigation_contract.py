@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from osa.model import StructuralModel
 from osa.rendering.scene_batched import StructureScene
@@ -741,7 +741,22 @@ def test_framing_ignores_grid_visibility(qt_app):
     without_grid = _camera_pose(scene)
 
     _assert_same_pose(with_grid, without_grid)
-    assert np.allclose(with_grid[1], (2.0, 2.0, 1.5))
+    scene.plotter.close()
+
+
+def test_framing_viewport_reserves_space_for_palettes(qt_app, monkeypatch):
+    from types import SimpleNamespace
+
+    scene = StructureScene()
+    scene.plotter.resize(900, 600)
+    widgets = [QWidget(scene.plotter) for _ in range(3)]
+    for widget, geometry in zip(widgets, [(20, 200, 60, 200), (300, 30, 300, 45), (250, 530, 400, 50)]):
+        widget.setGeometry(*geometry)
+        monkeypatch.setattr(widget, 'isVisible', lambda: True)
+    monkeypatch.setattr(scene, 'window', lambda: SimpleNamespace(
+        palette=widgets[0], top_icon_palette=widgets[1], command_bar=widgets[2],
+    ))
+    assert scene._framing_viewport() == (100, 95, 800, 510)
     scene.plotter.close()
 
 
@@ -760,6 +775,39 @@ def test_framing_keeps_model_nodes_inside_viewport(qt_app, size):
         x, y, _ = renderer.GetDisplayPoint()
         assert width * 0.05 <= x <= width * 0.95
         assert height * 0.05 <= y <= height * 0.95
+    scene.plotter.close()
+
+
+@pytest.mark.parametrize('size', [(900, 600), (500, 800), (1200, 400)])
+@pytest.mark.parametrize('position', [(10, 8, 7), (1, -12, 3), (0, 0, 15)])
+@pytest.mark.parametrize('dimensions', [(12, 2, 1), (2, 3, 14)])
+def test_framing_fits_projected_model_in_available_area(qt_app, monkeypatch, size, position, dimensions):
+    scene = StructureScene()
+    scene.plotter.resize(*size)
+    scene.plotter.render_window.SetSize(*size)
+    model = StructuralModel()
+    model.add_node('A', 0, 0, 0)
+    model.add_node('B', *dimensions)
+    model.add_bar('B1', 'A', 'B')
+    scene.render_model(model, preserve_camera=False)
+    camera = scene.plotter.renderer.GetActiveCamera()
+    camera.SetPosition(*position)
+    camera.SetFocalPoint(0, 0, 0)
+    camera.SetViewUp(*( (0, 1, 0) if position == (0, 0, 15) else (0, 0, 1)))
+    width, height = scene.plotter.width(), scene.plotter.height()
+    area = (80, 65, width - 80, height - 95)
+    monkeypatch.setattr(scene, '_framing_viewport', lambda: area)
+    scene.reset_camera()
+    display = []
+    for node in model.nodes.values():
+        scene.plotter.renderer.SetWorldPoint(node.x, node.y, node.z, 1)
+        scene.plotter.renderer.WorldToDisplay()
+        x, y, _ = scene.plotter.renderer.GetDisplayPoint()
+        display.append((x, height - y))
+        assert area[0] - 1 <= x <= area[2] + 1
+        assert area[1] - 1 <= height - y <= area[3] + 1
+    center = np.mean(display, axis=0)
+    assert np.allclose(center, ((area[0] + area[2]) / 2, (area[1] + area[3]) / 2), atol=3)
     scene.plotter.close()
 
 
