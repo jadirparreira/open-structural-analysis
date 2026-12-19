@@ -1262,13 +1262,13 @@ class PropertyPanel(QFrame):
                 section for section in self._sections_for_material(materials[0])
                 if all(section in self._sections_for_material(material) for material in materials[1:])
             ]
-            section_combo.addItems(available_sections)
+            section_combo.addItems([s.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for s in available_sections])
             section_combo.setPlaceholderText("Variado" if not self._all_equal(sections) else "Indefinido")
             if self._all_equal(sections) and bar.section:
                 if bar.section not in available_sections:
-                    section_combo.addItem(bar.section)
+                    section_combo.addItem(bar.section.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado"))
                     section_combo.setEnabled(False)
-                section_combo.setCurrentText(bar.section)
+                section_combo.setCurrentText(bar.section.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado"))
             else:
                 section_combo.setCurrentIndex(-1)
             section_combo.currentTextChanged.connect(self._section_selected)
@@ -1285,7 +1285,7 @@ class PropertyPanel(QFrame):
             settings_button.setCheckable(True)
             settings_button.setEnabled(bool(section_combo.currentText()))
             settings_button.clicked.connect(lambda _checked=False, combo=section_combo, button=settings_button:
-                                            self.window.toggle_section_panel(combo.currentText(), button))
+                                            self.window.toggle_section_panel(combo.currentText().replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado"), button))
             settings_button.setStyleSheet("QToolButton { background: #ffffff; border: 1px solid #d0d7de; border-radius: 6px; } QToolButton:hover, QToolButton:checked { background: #eaeef2; }")
             section_row.addWidget(settings_button)
             self.layout.addWidget(section_label)
@@ -4169,6 +4169,7 @@ class PropertyPanel(QFrame):
         return list(self.window.model.sections.get(material_type, []))
 
     def _section_selected(self, section: str) -> None:
+        section = section.replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado")
         if self._section_settings_button is not None:
             self._section_settings_button.setEnabled(bool(section))
         if not self._selected or self._selected[0] != "bar" or not section:
