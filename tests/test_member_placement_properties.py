@@ -171,6 +171,29 @@ def test_parametric_section_uses_the_same_subpanel_and_material_filter(window):
     assert window.model.bars["B1"].section_geometry == editor.template.section_geometry
 
 
+def test_formed_catalog_selection_sets_read_only_dimensions(window):
+    window.model.sections["Aço"].extend(["C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"])
+    window.start_member_placement()
+    editor = window.member_placement_editor
+    set_material(editor, "Aço")
+    for label, profile, expected in (
+        ("U Formado", "U 100 x 50 x 2.00", {"d": 100, "bf": 50, "t": 2}),
+        ("Ue Formado", "Ue 150 x 60 x 20 x 2.00", {"d": 150, "bf": 60, "c": 20, "t": 2}),
+        ("Z Formado", "Z 150 x 60 x 2.00", {"d": 150, "bf": 60, "t": 2}),
+        ("Z90 Formado", "Z90 150 x 60 x 20 x 2.00", {"d": 150, "bf": 60, "c": 20, "t": 2}),
+        ("L Formado", "L 50 x 50 x 2.00", {"d": 50, "bf": 50, "t": 2}),
+        ("Cr Formado", "Cr 50 x 100 x 20 x 2.00", {"d": 50, "bf": 100, "c": 20, "t": 2}),
+    ):
+        editor.properties._section_combo.setCurrentText(label)
+        editor.properties._section_settings_button.click()
+        panel = editor.section_panel
+        assert panel.profile.isEnabled()
+        panel.profile.setCurrentText(profile)
+        assert editor.template.geometry_dict() == expected
+        assert all(field.isReadOnly() for field in panel.fields.values())
+        editor.close_section_panel()
+
+
 def test_cancel_repeat_switch_tools_and_new_project_manage_the_draft(window):
     window.start_member_placement()
     editor = window.member_placement_editor
