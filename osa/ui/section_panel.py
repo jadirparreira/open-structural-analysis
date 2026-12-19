@@ -340,6 +340,9 @@ class SectionPanel(QFrame):
         profile = self.window.section_profiles.get(member_name, "")
         profiles = [item.profile for item in members]
         mixed_profile = len(set(profiles)) > 1
+        if section in {"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"} and profile and profile not in profile_options:
+            # Preserve custom dimensions from projects created before the catalog.
+            self.profile.addItem(profile)
         if section == "T Laminado" and not mixed_profile and profile not in profile_options and member is not None:
             legacy_geometry = member.geometry_dict()
             for catalog_name, profile_data in SECTION_PROFILE_DATA.get(section, {}).items():
@@ -355,12 +358,12 @@ class SectionPanel(QFrame):
                     self.window.refresh_member_geometry(member_name)
                     break
         self.profile.setPlaceholderText("Variado" if mixed_profile else "Indefinido")
-        if not mixed_profile and profile in profile_options:
+        if not mixed_profile and (profile in profile_options or self.profile.findText(profile) >= 0):
             self.profile.setCurrentText(profile)
         else:
             self.profile.setCurrentIndex(-1)
         self.profile.blockSignals(False)
-        is_manual = section in SECTION_PARAMETRIC_SPECS
+        is_manual = section in SECTION_PARAMETRIC_SPECS and section not in {"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"}
         self.profile.setEnabled(not is_manual)
         values = self.window.section_geometry.get(member_name)
         if section == "Tipo L" and values:
@@ -394,7 +397,7 @@ class SectionPanel(QFrame):
                 display.setText(profile_identity_markup(self._section_family, profile))
         if is_manual:
             self.profile.setPlaceholderText("Variado" if mixed_profile else (profile or "Indefinido"))
-        has_profile = is_manual or bool(profile and profile in profile_options and not mixed_profile)
+        has_profile = is_manual or bool(profile and not mixed_profile and (profile in profile_options or values))
         if has_profile:
             if is_manual:
                 values = values or {}
@@ -895,6 +898,15 @@ class SectionPanel(QFrame):
 
     def _set_geometry_layout(self, section: str) -> None:
         definitions = {
+            "U Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"), ("t", "t_mm", "mm")),
+            "Z Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"), ("t", "t_mm", "mm")),
+            "L Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"), ("t", "t_mm", "mm")),
+            "Cartola Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
+                                ("t", "t_mm", "mm"), ("c", "c_mm", "mm")),
+            "C Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
+                           ("c", "c_mm", "mm"), ("t", "t_mm", "mm")),
+            "Z90 Formado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
+                             ("c", "c_mm", "mm"), ("t", "t_mm", "mm")),
             "W Laminado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
                            ("tw", "tw_mm", "mm"), ("tf", "tf_mm", "mm")),
             "HP Laminado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
@@ -907,7 +919,9 @@ class SectionPanel(QFrame):
             "T Laminado": (("d", "d_mm", "mm"), ("bf", "bf_mm", "mm"),
                            ("tw", "tw_mm", "mm"), ("tf", "tf_mm", "mm")),
         }
-        if section in SECTION_PARAMETRIC_SPECS:
+        if section in {"U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado"}:
+            self._geometry_specs = definitions[section]
+        elif section in SECTION_PARAMETRIC_SPECS:
             self._geometry_specs = tuple((name, name, unit) for name, _tooltip, unit in SECTION_PARAMETRIC_SPECS[section])
         else:
             self._geometry_specs = definitions.get(section, definitions["W Laminado"])
