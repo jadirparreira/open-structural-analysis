@@ -729,6 +729,40 @@ def test_explicit_view_controls_are_the_only_controls_that_reframe(qt_app):
     assert scene.plotter.camera_set
 
 
+def test_framing_ignores_grid_visibility(qt_app):
+    scene = StructureScene()
+    scene.render_model(_sample_model(), preserve_camera=False)
+    scene.set_grid_visible(True)
+    scene.reset_camera()
+    with_grid = _camera_pose(scene)
+
+    scene.set_grid_visible(False)
+    scene.reset_camera()
+    without_grid = _camera_pose(scene)
+
+    _assert_same_pose(with_grid, without_grid)
+    assert np.allclose(with_grid[1], (2.0, 2.0, 1.5))
+    scene.plotter.close()
+
+
+@pytest.mark.parametrize('size', [(800, 600), (1200, 500), (500, 800)])
+def test_framing_keeps_model_nodes_inside_viewport(qt_app, size):
+    scene = StructureScene()
+    scene.plotter.render_window.SetSize(*size)
+    model = _sample_model()
+    scene.render_model(model, preserve_camera=False)
+    scene.reset_camera()
+    renderer = scene.plotter.renderer
+    width, height = scene.plotter.render_window.GetSize()
+    for node in model.nodes.values():
+        renderer.SetWorldPoint(node.x, node.y, node.z, 1.0)
+        renderer.WorldToDisplay()
+        x, y, _ = renderer.GetDisplayPoint()
+        assert width * 0.05 <= x <= width * 0.95
+        assert height * 0.05 <= y <= height * 0.95
+    scene.plotter.close()
+
+
 @pytest.mark.parametrize('section', ['Geometria', 'Ações', 'Análise', 'Memorial', 'Detalhamento'])
 def test_middle_double_click_frames_model_in_all_sections(qt_app, monkeypatch, section):
     from types import SimpleNamespace

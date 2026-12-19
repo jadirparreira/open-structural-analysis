@@ -8744,10 +8744,21 @@ class StructureScene(QWidget):
         )
 
     def reset_camera(self) -> None:
-        self.plotter.reset_camera()
+        model = self._scene_filtered_model()
+        points = [(node.x, node.y, node.z) for node in model.nodes.values()]
+        points.extend(point for plate in model.plates.values() for point in plate.contour)
+        if points:
+            coordinates = np.asarray(points, dtype=float)
+            low = coordinates.min(axis=0)
+            high = coordinates.max(axis=0)
+            bounds = tuple(value for pair in zip(low, high) for value in pair)
+            self.plotter.reset_camera(bounds=bounds)
+        else:
+            self.plotter.reset_camera()
         camera = self.plotter.renderer.GetActiveCamera()
         if camera.GetParallelProjection():
-            camera.SetParallelScale(camera.GetParallelScale() * 0.70)
+            # Leave room for member thickness, supports and viewport overlays.
+            camera.SetParallelScale(camera.GetParallelScale() * (1.20 if points else 0.70))
         self.plotter.reset_camera_clipping_range()
         self.plotter.camera_set = True
         self._zoom_reference_parallel_scale = self._current_parallel_scale()
