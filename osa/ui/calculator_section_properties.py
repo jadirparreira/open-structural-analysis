@@ -331,9 +331,9 @@ class CalculatorSectionProperties(QFrame):
         with QSignalBlocker(self.section_selector):
             if sections != self._sections:
                 self.section_selector.clear()
-                self.section_selector.addItems(sections)
+                self.section_selector.addItems([s.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for s in sections])
                 self._sections = sections
-            self.section_selector.setCurrentIndex(self.section_selector.findText(family) if family else -1)
+            self.section_selector.setCurrentIndex(self.section_selector.findText(family.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado")) if family else -1)
             self.section_selector.setEnabled(member is not None and bool(sections))
         self._populate_profiles(family, member.profile if member else "")
 
@@ -356,17 +356,20 @@ class CalculatorSectionProperties(QFrame):
             self.profile_selector.setEnabled(self._member is not None and self.profile_selector.count() > 0)
 
     def _section_selected(self, family: str) -> None:
+        family = family.replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado")
         if self._member is None or not family:
             return
         self._populate_profiles(family)
         self.section_changed.emit(family)
 
     def _profile_selected(self, profile: str) -> None:
-        family = self.section_selector.currentText()
+        family = self.section_selector.currentText().replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado")
         data = SECTION_PROFILE_DATA.get(family, {}).get(profile)
         if self._member is None or not data:
             return
-        dimensions = ("b", "t") if family == "L Laminado" else ("d", "bf", "tw", "tf")
+        dimensions = (("b", "t") if family == "L Laminado" else
+                      ("d", "bf", "c", "t") if family in {"C Formado", "Z90 Formado", "Cartola Formado"} else
+                      ("d", "bf", "t") if family in {"U Formado", "Z Formado", "L Formado"} else ("d", "bf", "tw", "tf"))
         geometry = {name: float(data[f"{name}_mm"]) for name in dimensions if f"{name}_mm" in data}
         self.profile_changed.emit(profile, geometry)
 
