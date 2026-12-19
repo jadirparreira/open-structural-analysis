@@ -1255,11 +1255,11 @@ class SettingsDialog(QDialog):
                 for section_list in (available_list, included_list):
                     section_list.setSpacing(0)
                     section_list.setUniformItemSizes(True)
-                available_list.addItems(available); included_list.addItems(included)
+                available_list.addItems([s.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for s in available]); included_list.addItems([s.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for s in included])
                 for section_list in (available_list, included_list):
                     for row in range(section_list.count()):
                         item = section_list.item(row)
-                        item.setData(Qt.ItemDataRole.UserRole, all_sections.index(item.text()))
+                        item.setData(Qt.ItemDataRole.UserRole, all_sections.index(item.text().replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado")))
                         item.setSizeHint(QSize(0, 34))
                 transfer = QVBoxLayout(); transfer.addStretch()
                 add_section = QToolButton(); add_section.setText("←")
@@ -1283,12 +1283,12 @@ class SettingsDialog(QDialog):
                     catalog = section_catalog[material]
                     saved = self.window.model.sections.get(material, [])
                     included_list.clear(); available_list.clear()
-                    included_list.addItems([item for item in catalog if item in saved])
-                    available_list.addItems([item for item in catalog if item not in saved])
+                    included_list.addItems([item.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for item in catalog if item in saved])
+                    available_list.addItems([item.replace("C Formado", "Ue Formado").replace("Cartola Formado", "Cr Formado") for item in catalog if item not in saved])
                     for section_list in (available_list, included_list):
                         for row in range(section_list.count()):
                             item = section_list.item(row)
-                            item.setData(Qt.ItemDataRole.UserRole, catalog.index(item.text()))
+                            item.setData(Qt.ItemDataRole.UserRole, catalog.index(item.text().replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado")))
                             item.setSizeHint(QSize(0, 34))
             page_layout.addStretch()
             close_button = QPushButton("Fechar"); close_button.setObjectName("closeProperties")
@@ -1312,7 +1312,7 @@ class SettingsDialog(QDialog):
 
     def _save_sections(self, material: str, included_list: QListWidget) -> None:
         self.window.section_service.set_included_families(
-            material, [included_list.item(i).text() for i in range(included_list.count())]
+            material, [included_list.item(i).text().replace("Ue Formado", "C Formado").replace("Cr Formado", "Cartola Formado") for i in range(included_list.count())]
         )
 
 
