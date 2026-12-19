@@ -146,6 +146,8 @@ SECTION_PROFILE_OPTIONS = {
     "U Laminado": GERDAU_U_PROFILES,
     "L Laminado": GERDAU_L_PROFILES,
     "T Laminado": GERDAU_T_PROFILES,
+    **{family: [item["name"] for item in _catalog_profiles_for(family)]
+       for family in ("U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado")},
 }
 SECTION_PROFILE_DATA = {
     "W Laminado": GERDAU_W_CATALOG,
@@ -154,10 +156,11 @@ SECTION_PROFILE_DATA = {
     "U Laminado": GERDAU_U_CATALOG,
     "L Laminado": GERDAU_L_DATA,
     "T Laminado": GERDAU_T_DATA,
+    **{family: {item["name"]: item for item in _catalog_profiles_for(family)}
+       for family in ("U Formado", "C Formado", "Z Formado", "Z90 Formado", "L Formado", "Cartola Formado")},
 }
 
-# Families manufactured from sheet, tube or bar stock are intentionally not
-# catalogued. Their dimensions are entered directly in the section panel.
+# Geometry layouts for parametric sections and catalogued formed sections.
 SECTION_PARAMETRIC_SPECS = {
     "U Formado": (
         ("d", "Altura total da seção", "mm"),
